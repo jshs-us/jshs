@@ -41,7 +41,7 @@ body{
   display:flex;align-items:center;justify-content:space-between;
 }
 .bw-logo{
-  display:flex;align-items:center;gap:10px;
+  display:flex;align-items:center;gap:10px;flex:none;white-space:nowrap;
   text-decoration:none;
   font-size:17px;font-weight:900;letter-spacing:-.02em;color:#fff;
 }
@@ -64,7 +64,9 @@ body{
 .bw-nav-links a:hover,.bw-nav-links a.active{background:rgba(255,255,255,.1);color:#fff;}
 .bw-hamburger{
   display:none;flex-direction:column;gap:5px;
-  background:none;border:none;cursor:pointer;padding:4px;
+  align-items:center;justify-content:center;flex:none;
+  width:44px;height:44px;margin-right:-8px;
+  background:none;border:none;cursor:pointer;padding:0;
 }
 .bw-hamburger span{display:block;width:22px;height:2px;background:#fff;border-radius:2px;transition:.2s;}
 
@@ -113,7 +115,7 @@ body{
 
 /* ── LOGIN GATE (전체 앱 로그인 오버레이) ── */
 .bw-authgate{
-  position:fixed;inset:0;z-index:999999;
+  position:fixed;top:0;right:0;bottom:0;left:0;z-index:999999;
   background:linear-gradient(155deg,var(--navy) 0%,var(--navy2) 100%);
   display:flex;align-items:center;justify-content:center;
   padding:24px;overflow-y:auto;
@@ -121,6 +123,7 @@ body{
 .bw-authbox{
   background:var(--card);border-radius:var(--r);
   padding:40px 34px 34px;max-width:380px;width:100%;
+  max-height:100%;overflow-y:auto;overscroll-behavior:contain;
   text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.32);
 }
 .bw-authlogo{width:60px;height:60px;object-fit:contain;margin-bottom:12px;}
@@ -161,19 +164,27 @@ body{
 .bw-authmsg.ok{color:#1f8a5c;}
 
 /* ── RESPONSIVE ── */
-@media(max-width:680px){
+@media(max-width:900px){
   .bw-hamburger{display:flex;}
   .bw-nav-links{
     display:none;flex-direction:column;gap:4px;
-    position:absolute;top:58px;left:0;right:0;
+    position:absolute;top:100%;left:0;right:0;
+    max-height:calc(100vh - 58px);max-height:calc(100dvh - 58px - env(safe-area-inset-top));
+    overflow-y:auto;overscroll-behavior:contain;
     background:rgba(6,20,66,.98);
     padding:14px 18px 18px;
     border-bottom:1px solid rgba(255,236,0,.12);
   }
   .bw-nav-links.open{display:flex;}
+  .bw-nav-links li{flex:none;}
   .bw-nav-links a{width:100%;padding:10px 14px;}
   .bw-nav-userwrap{margin:8px 0 0;padding:12px 0 0;border-left:none;border-top:1px solid rgba(255,255,255,.16);width:100%;justify-content:space-between;}
+}
+@media(max-width:680px){
   .bw-page{padding:28px 14px 50px;}
+  .bw-authgate{padding:12px;}
+  .bw-authbox{padding:28px 20px 22px;}
+  .bw-authbox input{font-size:16px;}
 }
 `;
   const s=document.createElement('style');s.textContent=STYLE;

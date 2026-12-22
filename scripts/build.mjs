@@ -11,6 +11,17 @@ const allowedExtensions = new Set([
 ]);
 const cleanCss = new CleanCSS({});
 
+// html-minifier는 <style> 내용뿐 아니라 태그의 style="..." 값도 넘깁니다. clean-css는 선택자가 없는
+// 값을 통째로 버리므로, 임시 선택자로 감쌌다가 벗겨서 크기나 숨김 지정이 사라지지 않게 합니다.
+function minifyStyles(css, type, name) {
+  const inline = type === "inline";
+  const minified = cleanCss.minify(inline ? `*{${css}}` : css);
+  if (minified.errors.length) throw new Error(`CSS minification failed in ${name}: ${minified.errors.join("; ")}`);
+  const styles = inline ? minified.styles.replace(/^\*\{([\s\S]*)\}$/, "$1") : minified.styles;
+  if (css.trim() && !styles) throw new Error(`CSS minification removed every rule in ${name}: ${css.slice(0, 80)}`);
+  return styles;
+}
+
 async function copySiteFiles(source, destination) {
   await mkdir(destination, { recursive: true });
   const entries = await readdir(source, { withFileTypes: true });
@@ -49,11 +60,7 @@ for (const name of await readdir(output)) {
     const result = await minifyHtml(source, {
       collapseWhitespace: true,
       removeComments: true,
-      minifyCSS: (css) => {
-        const minified = cleanCss.minify(css);
-        if (minified.errors.length) throw new Error(`CSS minification failed in ${name}: ${minified.errors.join("; ")}`);
-        return minified.styles;
-      },
+      minifyCSS: (css, type) => minifyStyles(css, type, name),
       minifyJS: async (javascript) => {
         const minified = await minifyJs(javascript, {
           compress: true,

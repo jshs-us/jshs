@@ -59,10 +59,11 @@
 .school-message-attachment{display:block;margin:0 0 6px;}
 .school-message-attachment img{display:block;max-width:min(100%,360px);max-height:300px;border-radius:8px;}
 .school-message-attachment a{color:var(--navy);font-weight:700;overflow-wrap:anywhere;}
-.school-dm-form{display:grid;gap:8px;margin-top:auto;padding-top:10px;}
+.school-dm-form{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:auto;padding-top:10px;}
 .school-dm-compose{display:flex;gap:8px;align-items:flex-end;}
 .school-dm-form textarea{flex:1;min-width:0;resize:vertical;min-height:48px;max-height:140px;border:1px solid var(--line);border-radius:9px;padding:10px;font:inherit;}
 .school-dm-form button,.school-dm-refresh{border:0;border-radius:9px;background:var(--navy);color:#fff;padding:10px 14px;font:inherit;font-weight:700;cursor:pointer;}
+.school-dm-compose button{flex:none;}
 .school-dm-form button:disabled{opacity:.55;cursor:default;}
 .school-dm-file-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);}
 .school-dm-file-row button{background:#eef1f8;color:var(--ink);padding:7px 10px;}
@@ -81,7 +82,7 @@
 .school-admin-controls .school-danger{color:#b3432b;border-color:#f0c8c8;}
 .school-role-select{max-width:95px;}
 @media(max-width:560px){.school-classes{grid-template-columns:1fr;}.school-class{padding:16px;}}
-@media(max-width:680px){.school-dm-layout{grid-template-columns:1fr;}.school-conversation{min-height:270px;}}
+@media(max-width:680px){.school-dm-layout{grid-template-columns:minmax(0,1fr);}.school-conversation{min-height:270px;}}
 </style>
 </head>
 <body>
