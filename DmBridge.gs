@@ -1,4 +1,4 @@
-// 과학구리 DM·빠른 로그인 ↔ Supabase 연결
+// 과학구리 ↔ Supabase 연결 (회원 반영, 빠른 로그인, 데이터 옮기기)
 //
 // 회원·로그인의 원본은 계속 Google Sheets입니다. 이 파일은 로그인된 회원임을 Supabase의
 // dm-bridge 함수에 서명해서 알려 주고, 1회용 로그인 토큰을 받아 화면에 전달합니다.
@@ -52,10 +52,13 @@ function dmMemberPayload_(member) {
     role: normalizeRole_(member.role),
     studentId: String(member.studentId || ''),
     muted: truthy_(member.muted),
+    founder: truthy_(member.isFounder),
     image: image && cloudinaryUrl_(image, userUploadFolder_('profile', username), 'image') ? image : '',
     cloud: String(properties.getProperty('CLOUDINARY_DM_CLOUD_NAME') ||
       properties.getProperty('CLOUDINARY_CLOUD_NAME') || ''),
-    folder: userUploadFolder_('dm', username)
+    folder: userUploadFolder_('dm', username),
+    boardCloud: String(properties.getProperty('CLOUDINARY_BOARD_CLOUD_NAME') ||
+      properties.getProperty('CLOUDINARY_CLOUD_NAME') || '')
   };
 }
 
@@ -92,6 +95,18 @@ function syncDmMember_(username) {
     console.error('[DM bridge] 회원 정보 반영 실패: ' + (error && error.message || error));
     return false;
   }
+}
+
+/** 모든 회원을 다시 맞춥니다. 시트를 직접 고친 내용도 하루 한 번 반영됩니다. */
+function syncAllMembers_() {
+  if (!dmBridgeConfig_()) return 0;
+  const members = tableRows_('members').filter(function (row) {
+    return String(row.username || '').trim().length >= 2;
+  });
+  for (let i = 0; i < members.length; i += 20) {
+    callDmBridge_({ op: 'upsert', members: members.slice(i, i + 20).map(dmMemberPayload_) });
+  }
+  return members.length;
 }
 
 /** 로그아웃·비밀번호 변경 때 모든 기기의 DM 연결을 끊습니다. */
@@ -212,32 +227,115 @@ function setupDmBridge() {
 }
 
 /**
- * 2단계: 연결을 확인하고, 모든 회원과 기존 DM 탭의 메시지를 Supabase로 옮깁니다.
- * 여러 번 실행해도 중복되지 않으며 DM 탭의 원본은 지우지 않습니다.
+ * 2단계: 회원, 비밀번호, DM, 게시판, 탐활서를 Supabase로 옮깁니다.
+ * 여러 번 실행해도 중복되지 않고, 사이트에서 고치거나 지운 내용을 되돌리지 않으며, 시트의 원본도 지우지 않습니다.
  */
-function migrateDmToSupabase() {
+function migrateToSupabase() {
   flushDmDeletes_();
-  const members = tableRows_('members').filter(function (row) {
-    return String(row.username || '').trim().length >= 2;
-  });
-  for (let i = 0; i < members.length; i += 20) {
-    callDmBridge_({ op: 'upsert', members: members.slice(i, i + 20).map(dmMemberPayload_) });
-  }
+  const memberCount = syncAllMembers_();
+  const passwords = migrateCredentials_();
 
-  const rows = tableRows_('dms');
-  const messages = rows.map(dmImportObject_).filter(Boolean);
-  let matched = 0;
-  let inserted = 0;
-  for (let i = 0; i < messages.length; i += 200) {
-    const result = callDmBridge_({ op: 'import', messages: messages.slice(i, i + 200) });
-    matched += result.matched;
-    inserted += result.inserted;
-  }
-  const summary = '회원 ' + members.length + '명 준비, DM ' + rows.length + '건 중 새로 옮김 ' + inserted +
-    '건, 이미 옮겨져 있음 ' + (matched - inserted) + '건, 건너뜀 ' + (rows.length - matched) +
-    '건(탈퇴 회원이거나 내용이 비정상)';
+  const dmRows = tableRows_('dms');
+  const messages = dmRows.map(dmImportObject_).filter(Boolean);
+  let dmMatched = 0;
+  let dmInserted = 0;
+  eachChunk_(messages, 200, function (chunk) {
+    const result = callDmBridge_({ op: 'import', messages: chunk });
+    dmMatched += result.matched;
+    dmInserted += result.inserted;
+  });
+
+  const moved = { posts: 0, comments: 0, activities: 0 };
+  const move = function (key, rows, size) {
+    eachChunk_(rows.filter(Boolean), size, function (chunk) {
+      const data = {};
+      data[key] = chunk;
+      const result = callDmBridge_({ op: 'content', data: data });
+      Object.keys(moved).forEach(function (name) { moved[name] += result[name]; });
+    });
+  };
+  const alive = function (row) { return !truthy_(row.deleted); };
+  move('posts', tableRows_('posts').filter(alive).map(postImportObject_), 40);
+  move('comments', tableRows_('comments').filter(alive).map(commentImportObject_), 200);
+  move('likes', tableRows_('likes').map(function (row) {
+    return { post_id: importId_(row.postId, []), username: String(row.username || '') };
+  }), 300);
+  move('activities', tableRows_('activities').map(activityImportObject_), 100);
+
+  const summary = '회원 ' + memberCount + '명, 비밀번호 ' + passwords + '건 준비 / 새로 옮김: DM ' + dmInserted +
+    '건, 게시글 ' + moved.posts + '건, 댓글 ' + moved.comments + '건, 탐활서 ' + moved.activities +
+    '건 / 건너뛴 DM ' + (dmRows.length - dmMatched) + '건(탈퇴 회원이거나 내용이 비정상)';
   console.log(summary);
   return summary;
+}
+
+/** 예전 이름. 이미 안내된 이름으로 실행해도 되게 남겨 둡니다. */
+function migrateDmToSupabase() {
+  return migrateToSupabase();
+}
+
+function eachChunk_(rows, size, callback) {
+  for (let i = 0; i < rows.length; i += size) callback(rows.slice(i, i + size));
+}
+
+/** 현재 형식(v2)의 비밀번호 해시만 옮깁니다. 더 오래된 형식의 회원은 기존 로그인 때 자동으로 준비됩니다. */
+function migrateCredentials_() {
+  const items = tableRows_('members').filter(function (row) {
+    return row.username && row.passwordSalt && /^v2\$[A-Za-z0-9+/]{43}=$/.test(String(row.passwordHash || ''));
+  }).map(function (row) {
+    return { username: String(row.username).trim(), salt: String(row.passwordSalt), hash: String(row.passwordHash) };
+  });
+  let count = 0;
+  eachChunk_(items, 15, function (chunk) {
+    count += callDmBridge_({ op: 'legacyCredentials', pepper: passwordPepper_(), items: chunk }).count;
+  });
+  return count;
+}
+
+/** UUID가 아닌 옛 id는 내용으로 항상 같은 UUID를 만들어 중복 이관을 막습니다. */
+function importId_(value, parts) {
+  const id = String(value || '').trim().toLowerCase();
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return id;
+  const hex = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+    [id].concat(parts).join('\n'), Utilities.Charset.UTF_8
+  ).map(function (byte) {
+    return ('0' + (byte < 0 ? byte + 256 : byte).toString(16)).slice(-2);
+  }).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-');
+}
+
+function importTime_(value) {
+  const date = new Date(value);
+  return value && !isNaN(date.getTime()) ? date.toISOString() : null;
+}
+
+function postImportObject_(row) {
+  if (!row.id || !String(row.title || '').trim()) return null;
+  return {
+    id: importId_(row.id, []), author: String(row.author || ''), title: String(row.title), content: String(row.content || ''),
+    file_url: String(row.fileUrl || ''), file_name: row.fileUrl ? String(row.fileName || '첨부파일') : '',
+    likes: Math.floor(Number(row.likes)) || 0, views: Math.floor(Number(row.views)) || 0,
+    created_at: importTime_(row.createdAt) || nowIso_(), updated_at: importTime_(row.updatedAt)
+  };
+}
+
+function commentImportObject_(row) {
+  if (!row.id || !row.postId) return null;
+  return {
+    id: importId_(row.id, []), post_id: importId_(row.postId, []), author: String(row.author || ''),
+    content: String(row.content || ''), created_at: importTime_(row.createdAt) || nowIso_()
+  };
+}
+
+function activityImportObject_(row) {
+  const item = activityObject_(row);
+  if (!item.id || !item.representative) return null;
+  if (item.students.indexOf(item.representative) < 0) item.students.unshift(item.representative);
+  return {
+    id: importId_(item.id, []), date: item.date, periods: item.periods, representative: item.representative,
+    students: item.students, teacher: item.teacher || item.createdBy, location: item.location, notes: item.notes,
+    created_by: item.createdBy, created_at: importTime_(item.createdAt) || nowIso_()
+  };
 }
 
 function dmImportObject_(row) {
@@ -249,17 +347,7 @@ function dmImportObject_(row) {
       !!fileUrl !== !!fileName || (fileUrl && !/^https:\/\/res\.cloudinary\.com\/[A-Za-z0-9_-]+\//.test(fileUrl))) {
     return null;
   }
-  let id = String(row.id || '').trim().toLowerCase();
-  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) {
-    // UUID가 아닌 옛 id는 내용으로 항상 같은 UUID를 만들어 중복 이관을 막습니다.
-    const hex = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
-      [id, row.sender, row.recipient, createdAt.toISOString(), content, fileUrl].join('\n'),
-      Utilities.Charset.UTF_8
-    ).map(function (byte) {
-      return ('0' + (byte < 0 ? byte + 256 : byte).toString(16)).slice(-2);
-    }).join('');
-    id = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 32)].join('-');
-  }
+  const id = importId_(row.id, [row.sender, row.recipient, createdAt.toISOString(), content, fileUrl]);
   return {
     id: id, sender: String(row.sender || ''), recipient: String(row.recipient || ''), content: content,
     file_url: fileUrl, file_name: fileName, created_at: createdAt.toISOString()

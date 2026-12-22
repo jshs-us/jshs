@@ -232,7 +232,7 @@ body{
   }
   // 로그아웃하면 DM(Supabase) 로그인 정보도 이 기기에서 함께 지웁니다.
   function clearSession(){
-    [SESSION_KEY, 'gwakuriDmOwner', 'gwakuriDmAuth'].forEach(key => sessionStore.removeItem(key));
+    [SESSION_KEY, 'gwakuriDmOwner', 'gwakuriDmAuth', 'gwakuriTicket'].forEach(key => sessionStore.removeItem(key));
   }
   function logout(){
     const sess = getSession();
@@ -502,6 +502,11 @@ body{
               username:r.username, role:r.role||'user', muted:!!r.muted, token:r.token||'', ts:Date.now(),
               profileImageUrl:r.profileImageUrl||'', profileLoaded:true, verifyInfo:!!fast
             });
+            // 게시판·DM 연결용 1회용 토큰 (api.js가 다음 화면에서 사용)
+            sessionStore.removeItem('gwakuriTicket');
+            if(r.ticket) sessionStore.setItem('gwakuriTicket', JSON.stringify({
+              hash:r.ticket, owner:String(r.username).trim().toLowerCase(), at:Date.now()
+            }));
             location.reload();
             return;
           }

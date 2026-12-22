@@ -198,6 +198,8 @@
 <script src="config.js"></script>
 <script src="native-bridge.js"></script>
 <script src="common.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="api.js"></script>
 <script>
 // ── 앱/사이트 여부에 따라 문구 자동 설정 ──────────────────────
 (function(){
@@ -288,11 +290,8 @@ fetch(HW_URL)
   });
 
 // ── 게시판 미리보기 ────────────────────────────────────────
-const SCRIPT_URL = (window.APP_CONFIG && window.APP_CONFIG.SCRIPT_URL) || "";
-
-window.GwakuriAuth.call('listPosts', {})
-  .then(res => {
-    const posts = (res.success && res.posts.length) ? res.posts.slice(0,4) : [];
+if (window.GwakuriApi) window.GwakuriApi.rpc('board_list', { p_limit: 4 })
+  .then(posts => {
     const box = document.getElementById('board-preview');
     if (!posts.length) { box.innerHTML = '<div class="bw-preview-empty">게시글이 없어요.</div>'; return; }
     function esc(s){ const d=document.createElement('div');d.textContent=String(s??'');return d.innerHTML; }

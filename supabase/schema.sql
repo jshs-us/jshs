@@ -1,10 +1,10 @@
--- 과학구리 DM·빠른 로그인용 Supabase 스키마
+-- 과학구리 Supabase 스키마 (빠른 로그인·DM·게시판·탐활서·학생 명단)
 --
 -- Supabase SQL Editor에서 이 파일 전체를 한 번 실행하세요.
 -- 이전 버전의 schema.sql을 이미 실행한 프로젝트에서도, 여러 번 다시 실행해도 안전합니다.
 --
 -- 구조
---   회원·로그인의 원본은 계속 Google Sheets(Apps Script)입니다.
+--   회원·비밀번호의 원본은 계속 Google Sheets(Apps Script)이고, DM·게시판·탐활서의 원본은 여기입니다.
 --   Apps Script가 로그인된 회원을 확인하면 Edge Function(dm-bridge)이 그 회원의
 --   Supabase 세션을 만들어 주고, 이후 DM은 브라우저/앱이 Supabase와 직접 통신합니다.
 --   새 메시지는 트리거가 받는 사람과 보낸 사람의 개인 채널(dm:<user id>)로 방송합니다.
@@ -25,6 +25,8 @@ alter table public.profiles add column if not exists managed boolean not null de
 alter table public.profiles add column if not exists muted boolean not null default false;
 alter table public.profiles add column if not exists upload_cloud text;
 alter table public.profiles add column if not exists upload_folder text;
+alter table public.profiles add column if not exists board_cloud text;
+alter table public.profiles add column if not exists founder boolean not null default false;
 
 -- 학번·권한은 시트의 사본이라 시트와 다른 규칙으로 막지 않습니다. (중복 검사는 Apps Script가 합니다.)
 drop index if exists public.profiles_student_id_uidx;
@@ -37,6 +39,15 @@ create table if not exists public.member_credentials (
   user_id uuid primary key references public.profiles (id) on delete cascade,
   password_hash text not null,
   updated_at timestamptz not null default now()
+);
+
+-- 값이 있으면 시트에서 옮겨 온 해시입니다. 처음 로그인할 때 새 형식으로 바뀌고 null이 됩니다.
+alter table public.member_credentials add column if not exists legacy_salt text;
+
+-- 서버 전용 설정. 비밀값은 Edge Function이 암호화한 상태로만 저장합니다.
+create table if not exists public.server_settings (
+  key text primary key,
+  value text not null
 );
 
 create table if not exists public.login_attempts (
@@ -91,6 +102,59 @@ create index if not exists dm_messages_conversation_recent_idx
 create index if not exists dm_messages_sender_recent_idx
   on public.dm_messages (sender_id, created_at desc);
 
+-- 게시판. 글쓴이가 탈퇴해도 글은 남고, 같은 이름으로 새로 가입한 사람의 글이 되지 않습니다.
+create table if not exists public.posts (
+  id uuid primary key default gen_random_uuid(),
+  author_id uuid references public.profiles (id) on delete set null,
+  author text not null,
+  title text not null,
+  content text not null,
+  file_url text,
+  file_name text,
+  likes integer not null default 0,
+  views integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz,
+  deleted boolean not null default false
+);
+create index if not exists posts_recent_idx on public.posts (created_at desc) where not deleted;
+create index if not exists posts_author_idx on public.posts (author_id, created_at desc);
+
+create table if not exists public.post_comments (
+  id uuid primary key default gen_random_uuid(),
+  post_id uuid not null references public.posts (id) on delete cascade,
+  author_id uuid references public.profiles (id) on delete set null,
+  author text not null,
+  content text not null,
+  created_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+create index if not exists post_comments_post_idx on public.post_comments (post_id, created_at);
+create index if not exists post_comments_author_idx on public.post_comments (author_id, created_at desc);
+
+create table if not exists public.post_likes (
+  post_id uuid not null references public.posts (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  primary key (post_id, user_id)
+);
+create index if not exists post_likes_user_idx on public.post_likes (user_id);
+
+create table if not exists public.activities (
+  id uuid primary key default gen_random_uuid(),
+  held_on date,
+  periods text[] not null default '{}',
+  representative text not null,
+  students text[] not null default '{}',
+  teacher text not null default '',
+  location text not null default '',
+  notes text[] not null default '{}',
+  created_by text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  deleted boolean not null default false
+);
+create index if not exists activities_recent_idx on public.activities (held_on desc) where not deleted;
+
 -- ── 2. 이전 초안 정리 ────────────────────────────────────────────────
 -- 예전 트리거는 가입자가 직접 적은 username을 그대로 믿었기 때문에, 공개 키만으로
 -- 남의 이름을 가진 계정을 만들 수 있었습니다. 회원은 이제 dm-bridge만 만듭니다.
@@ -134,7 +198,15 @@ alter table public.dm_conversations enable row level security;
 alter table public.dm_messages enable row level security;
 alter table public.member_credentials enable row level security; -- 정책이 없으므로 아무도 직접 읽지 못합니다.
 alter table public.login_attempts enable row level security;
-revoke all on table public.member_credentials, public.login_attempts from public, anon, authenticated;
+alter table public.server_settings enable row level security;
+alter table public.posts enable row level security;
+alter table public.post_comments enable row level security;
+alter table public.post_likes enable row level security;
+alter table public.activities enable row level security;
+-- 게시판과 탐활서도 표에 직접 접근할 수 없고, 권한을 검사하는 아래 함수로만 읽고 씁니다.
+revoke all on table public.member_credentials, public.login_attempts, public.server_settings,
+  public.posts, public.post_comments, public.post_likes, public.activities
+  from public, anon, authenticated;
 
 drop policy if exists "Members can view member profiles" on public.profiles;
 create policy "Members can view member profiles"
@@ -442,17 +514,9 @@ $$;
 
 -- 회원 정보를 저장합니다. 같은 이름의 회원이 이미 있으면 그 회원의 id를 돌려줍니다.
 drop function if exists public.dm_save_member(uuid, text, text, boolean, text, text);
+drop function if exists public.dm_save_member(uuid, text, text, boolean, text, text, text, text);
 
-create or replace function public.dm_save_member(
-  p_id uuid,
-  p_username text,
-  p_image text,
-  p_muted boolean,
-  p_cloud text,
-  p_folder text,
-  p_role text,
-  p_student_id text
-)
+create or replace function public.member_save(p_id uuid, p_member jsonb)
 returns uuid
 language plpgsql
 security definer
@@ -460,32 +524,32 @@ set search_path = ''
 as $$
 declare
   target uuid;
+  name text := btrim(p_member ->> 'username');
 begin
-  perform pg_advisory_xact_lock(hashtextextended('dm_member:' || lower(btrim(p_username)), 0));
+  perform pg_advisory_xact_lock(hashtextextended('dm_member:' || lower(name), 0));
 
   -- dm-bridge가 만들지 않은 옛 프로필이 이름을 차지하고 있으면 이름만 비켜 둡니다.
   update public.profiles p
   set username = 'legacy-' || left(replace(p.id::text, '-', ''), 20)
-  where lower(p.username) = lower(btrim(p_username)) and not p.managed and p.id <> p_id;
+  where lower(p.username) = lower(name) and not p.managed and p.id <> p_id;
 
-  select p.id into target from public.profiles p
-  where lower(p.username) = lower(btrim(p_username)) and p.managed;
+  select p.id into target from public.profiles p where lower(p.username) = lower(name) and p.managed;
   target := coalesce(target, p_id);
 
   insert into public.profiles as p
-    (id, username, profile_image_url, muted, upload_cloud, upload_folder, role, student_id, managed)
-  values
-    (target, btrim(p_username), nullif(p_image, ''), coalesce(p_muted, false),
-     nullif(p_cloud, ''), nullif(p_folder, ''), coalesce(nullif(p_role, ''), 'user'), nullif(p_student_id, ''), true)
+    (id, username, profile_image_url, muted, founder, role, student_id,
+     upload_cloud, upload_folder, board_cloud, managed)
+  values (
+    target, name, nullif(p_member ->> 'image', ''),
+    coalesce((p_member ->> 'muted')::boolean, false), coalesce((p_member ->> 'founder')::boolean, false),
+    coalesce(nullif(p_member ->> 'role', ''), 'user'), nullif(p_member ->> 'student_id', ''),
+    nullif(p_member ->> 'cloud', ''), nullif(p_member ->> 'folder', ''), nullif(p_member ->> 'board_cloud', ''), true
+  )
   on conflict (id) do update
-  set username = excluded.username,
-      profile_image_url = excluded.profile_image_url,
-      muted = excluded.muted,
-      upload_cloud = excluded.upload_cloud,
-      upload_folder = excluded.upload_folder,
-      role = excluded.role,
-      student_id = excluded.student_id,
-      managed = true;
+  set username = excluded.username, profile_image_url = excluded.profile_image_url,
+      muted = excluded.muted, founder = excluded.founder, role = excluded.role, student_id = excluded.student_id,
+      upload_cloud = excluded.upload_cloud, upload_folder = excluded.upload_folder,
+      board_cloud = excluded.board_cloud, managed = true;
   return target;
 end;
 $$;
@@ -568,17 +632,68 @@ begin
   elsif target is null then
     raise exception 'member not found';
   else
-    insert into public.member_credentials (user_id, password_hash, updated_at)
-    values (target, extensions.crypt(p_secret, extensions.gen_salt('bf', 10)), now())
+    insert into public.member_credentials (user_id, password_hash, legacy_salt, updated_at)
+    values (target, extensions.crypt(p_secret, extensions.gen_salt('bf', 10)), null, now())
     on conflict (user_id) do update
-    set password_hash = excluded.password_hash, updated_at = excluded.updated_at;
+    set password_hash = excluded.password_hash, legacy_salt = null, updated_at = excluded.updated_at;
   end if;
 end;
 $$;
 
+-- 시트에 있던 비밀번호 해시를 옮깁니다. 시트의 해시를 그대로 두지 않고 bcrypt로 한 번 더 감쌉니다.
+-- 이미 새 형식으로 로그인한 회원은 건드리지 않습니다.
+create or replace function public.member_import_credentials(p_items jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  imported integer;
+begin
+  insert into public.member_credentials as c (user_id, password_hash, legacy_salt)
+  select p.id, extensions.crypt(i.hash, extensions.gen_salt('bf', 10)), i.salt
+  from jsonb_to_recordset(p_items) as i(username text, salt text, hash text)
+  join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
+  where i.salt <> '' and i.hash <> ''
+    and not exists (
+      select 1 from public.member_credentials e where e.user_id = p.id and e.legacy_salt is null
+    )
+  on conflict (user_id) do update
+  set password_hash = excluded.password_hash, legacy_salt = excluded.legacy_salt, updated_at = now()
+  where c.legacy_salt is not null;
+  get diagnostics imported = row_count;
+  return imported;
+end;
+$$;
+
+create or replace function public.server_setting_get(p_key text)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$ select s.value from public.server_settings s where s.key = p_key $$;
+
+create or replace function public.server_setting_set(p_key text, p_value text)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  insert into public.server_settings (key, value) values (p_key, p_value)
+  on conflict (key) do update set value = excluded.value
+$$;
+
 -- 비밀번호를 확인합니다. 맞으면 회원 정보를, 그 밖의 모든 경우에는 null을 돌려줍니다.
 -- 5분에 아이디당 8번, 접속 주소당 100번 틀리면 잠깁니다. (학교는 여러 명이 한 주소를 씁니다.)
-create or replace function public.member_login(p_username text, p_secret text, p_address text)
+-- 시트에서 옮겨 온 해시를 쓰는 회원이면 먼저 {legacy_salt}를 돌려주고, Edge Function이 그 값으로
+-- 계산한 p_legacy를 넣어 다시 부르면 확인한 뒤 새 형식으로 바꿉니다.
+drop function if exists public.member_login(text, text, text);
+
+create or replace function public.member_login(
+  p_username text, p_secret text, p_address text, p_legacy text default null
+)
 returns jsonb
 language plpgsql
 security definer
@@ -589,13 +704,20 @@ declare
   address_key text := 'a:' || left(coalesce(p_address, ''), 80);
   attempts integer;
   member public.profiles;
-  stored text;
+  credential public.member_credentials;
 begin
   if exists (
     select 1 from public.login_attempts a
     where a.key = address_key and a.failures >= 100 and a.window_start > now() - interval '5 minutes'
   ) then
     return null;
+  end if;
+
+  select p.* into member from public.profiles p
+  where lower(p.username) = lower(btrim(p_username)) and p.managed;
+  select c.* into credential from public.member_credentials c where c.user_id = member.id;
+  if credential.legacy_salt is not null and p_legacy is null then
+    return jsonb_build_object('legacy_salt', credential.legacy_salt);
   end if;
 
   -- 확인하기 전에 먼저 세어서, 동시에 많이 시도해도 제한을 넘을 수 없습니다.
@@ -609,16 +731,19 @@ begin
     return null;
   end if;
 
-  select p.* into member from public.profiles p
-  where lower(p.username) = lower(btrim(p_username)) and p.managed;
-  select c.password_hash into stored from public.member_credentials c where c.user_id = member.id;
-
   -- 없는 아이디도 같은 양의 계산을 해서, 응답 시간으로 가입 여부를 알 수 없게 합니다.
-  if extensions.crypt(p_secret, coalesce(stored, extensions.gen_salt('bf', 10))) = stored then
+  if extensions.crypt(
+    case when credential.legacy_salt is null then p_secret else p_legacy end,
+    coalesce(credential.password_hash, extensions.gen_salt('bf', 10))
+  ) = credential.password_hash then
     delete from public.login_attempts a where a.key = user_key;
+    if credential.legacy_salt is not null then
+      perform public.member_set_credential(member.username, p_secret);
+    end if;
     return jsonb_build_object(
       'username', member.username, 'role', member.role, 'muted', member.muted,
-      'student_id', member.student_id, 'image', member.profile_image_url
+      'student_id', member.student_id, 'image', member.profile_image_url,
+      'email', (select u.email from auth.users u where u.id = member.id)
     );
   end if;
 
@@ -634,7 +759,509 @@ begin
 end;
 $$;
 
--- ── 7. 함수 실행 권한 ────────────────────────────────────────────────
+-- ── 7. 게시판·탐활서·명단 (웹/앱이 호출) ─────────────────────────────
+
+-- 로그인한 회원을 확인합니다. p_writing이면 작성 금지 회원을 막습니다.
+create or replace function public.require_member(p_writing boolean default false)
+returns public.profiles
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles;
+begin
+  select p.* into me from public.profiles p where p.id = auth.uid() and p.managed;
+  if me.id is null then
+    raise exception 'DM_NOT_MEMBER' using errcode = 'P0001';
+  end if;
+  if p_writing and me.muted then
+    raise exception '작성 금지 상태예요.' using errcode = 'P0001';
+  end if;
+  return me;
+end;
+$$;
+
+-- 본인 폴더에 올린 Cloudinary 파일 주소인지 확인합니다.
+create or replace function public.checked_upload(p_url text, p_name text, p_cloud text, p_folder text)
+returns void
+language plpgsql
+immutable
+set search_path = ''
+as $$
+begin
+  if p_url is null and p_name is null then
+    return;
+  end if;
+  if p_url is null or p_name is null or char_length(p_name) > 255 or char_length(p_url) > 1000
+    or p_cloud is null or p_folder is null
+    or p_url !~ ('^https://res\.cloudinary\.com/' || p_cloud
+      || '/(image|video|raw)/upload/(v[0-9]+/)?' || p_folder || '/[A-Za-z0-9_./%-]+$') then
+    raise exception '허용되지 않은 첨부파일이에요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+create or replace function public.post_json(p public.posts, p_me uuid, p_full boolean)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'id', p.id, 'title', p.title, 'author', p.author, 'mine', p.author_id is not distinct from p_me,
+    'createdAt', p.created_at, 'updatedAt', p.updated_at, 'likes', p.likes, 'views', p.views,
+    'fileUrl', coalesce(p.file_url, ''), 'fileName', coalesce(p.file_name, '')
+  ) || case when p_full then jsonb_build_object('content', p.content) else '{}'::jsonb end
+$$;
+
+create or replace function public.board_list(p_limit integer default 500)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  return coalesce((
+    select jsonb_agg(public.post_json(p, me.id, false) order by p.created_at desc)
+    from (
+      select * from public.posts where not deleted
+      order by created_at desc limit least(greatest(coalesce(p_limit, 500), 1), 500)
+    ) p
+  ), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.board_open(p_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+  post public.posts;
+begin
+  update public.posts set views = views + 1 where id = p_id and not deleted returning * into post;
+  if post.id is null then
+    raise exception '게시글을 찾을 수 없어요. 삭제됐을 수 있어요.' using errcode = 'P0001';
+  end if;
+  return jsonb_build_object(
+    'post', public.post_json(post, me.id, true),
+    'comments', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', c.id, 'author', c.author, 'content', c.content, 'createdAt', c.created_at,
+        'mine', c.author_id is not distinct from me.id
+      ) order by c.created_at)
+      from public.post_comments c where c.post_id = post.id and not c.deleted
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+-- 새 글을 올리거나 본인 글을 고칩니다. 새 글의 id는 화면이 만들기 때문에 두 번 보내도 하나만 생깁니다.
+create or replace function public.board_save(
+  p_id uuid, p_title text, p_content text, p_file_url text default null, p_file_name text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member(true);
+  post public.posts;
+  heading text := btrim(coalesce(p_title, ''));
+  body text := btrim(coalesce(p_content, ''));
+  link text := nullif(btrim(coalesce(p_file_url, '')), '');
+  label text := nullif(btrim(coalesce(p_file_name, '')), '');
+begin
+  if p_id is null or heading = '' or body = '' then
+    raise exception '제목과 내용을 모두 입력해주세요.' using errcode = 'P0001';
+  end if;
+  if char_length(heading) > 120 or char_length(body) > 12000 then
+    raise exception '제목은 120자, 내용은 12,000자까지 쓸 수 있어요.' using errcode = 'P0001';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('board:' || me.id::text, 0));
+  select * into post from public.posts where id = p_id;
+  if post.id is not null then
+    if post.deleted or post.author_id is distinct from me.id then
+      raise exception '본인이 쓴 글만 수정할 수 있어요.' using errcode = 'P0001';
+    end if;
+    if post.title <> heading or post.content <> body then
+      update public.posts p set title = heading, content = body, updated_at = now()
+      where p.id = p_id returning * into post;
+    end if;
+    return public.post_json(post, me.id, true);
+  end if;
+
+  if (select count(*) from public.posts p
+      where p.author_id = me.id and p.created_at > now() - interval '10 minutes') >= 10 then
+    raise exception '글을 너무 자주 올리고 있어요. 잠시 후 다시 시도해주세요.' using errcode = 'P0001';
+  end if;
+  perform public.checked_upload(link, label, me.board_cloud,
+    replace(me.upload_folder, 'gwakuri-dm/', 'gwakuri-board/'));
+  insert into public.posts (id, author_id, author, title, content, file_url, file_name)
+  values (p_id, me.id, me.username, heading, body, link, label)
+  returning * into post;
+  return public.post_json(post, me.id, true);
+end;
+$$;
+
+create or replace function public.board_delete(p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  update public.posts p set deleted = true
+  where p.id = p_id and not p.deleted and (p.author_id = me.id or me.role in ('admin', 'manager'));
+  if not found then
+    raise exception '이미 삭제됐거나 삭제할 권한이 없는 글이에요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+create or replace function public.board_like(p_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+  total integer;
+begin
+  select p.likes into total from public.posts p where p.id = p_id and not p.deleted for update;
+  if total is null then
+    raise exception '게시글을 찾을 수 없어요. 삭제됐을 수 있어요.' using errcode = 'P0001';
+  end if;
+  insert into public.post_likes (post_id, user_id) values (p_id, me.id) on conflict do nothing;
+  if found then
+    update public.posts p set likes = p.likes + 1 where p.id = p_id returning p.likes into total;
+  end if;
+  return total;
+end;
+$$;
+
+create or replace function public.comment_add(p_id uuid, p_post uuid, p_content text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member(true);
+  body text := btrim(coalesce(p_content, ''));
+  saved public.post_comments;
+begin
+  if p_id is null or body = '' or char_length(body) > 2000 then
+    raise exception '댓글은 1자 이상 2,000자 이하로 입력해주세요.' using errcode = 'P0001';
+  end if;
+  if not exists (select 1 from public.posts p where p.id = p_post and not p.deleted) then
+    raise exception '게시글을 찾을 수 없어요. 삭제됐을 수 있어요.' using errcode = 'P0001';
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('board:' || me.id::text, 0));
+  if (select count(*) from public.post_comments c
+      where c.author_id = me.id and c.created_at > now() - interval '5 minutes') >= 20 then
+    raise exception '댓글을 너무 자주 남기고 있어요. 잠시 후 다시 시도해주세요.' using errcode = 'P0001';
+  end if;
+  insert into public.post_comments (id, post_id, author_id, author, content)
+  values (p_id, p_post, me.id, me.username, body)
+  returning * into saved;
+  return jsonb_build_object('id', saved.id, 'author', saved.author, 'content', saved.content,
+    'createdAt', saved.created_at, 'mine', true);
+end;
+$$;
+
+create or replace function public.comment_delete(p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  update public.post_comments c set deleted = true
+  where c.id = p_id and not c.deleted and (c.author_id = me.id or me.role in ('admin', 'manager'));
+  if not found then
+    raise exception '이미 삭제됐거나 삭제할 권한이 없는 댓글이에요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+create or replace function public.activity_json(a public.activities)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'id', a.id, 'date', coalesce(to_char(a.held_on, 'YYYY-MM-DD'), ''), 'periods', a.periods,
+    'representative', a.representative, 'students', a.students, 'teacher', a.teacher,
+    'location', a.location, 'notes', a.notes, 'createdBy', a.created_by, 'createdAt', a.created_at
+  )
+$$;
+
+create or replace function public.activity_list()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.require_member();
+  return coalesce((
+    select jsonb_agg(public.activity_json(a) order by a.held_on desc nulls last, a.created_at desc)
+    from (
+      select * from public.activities where not deleted
+      order by held_on desc nulls last, created_at desc limit 500
+    ) a
+  ), '[]'::jsonb);
+end;
+$$;
+
+-- 탐활서 발급·수정. 교사만 할 수 있고, 이름은 모두 실제 회원인지 확인합니다.
+create or replace function public.activity_save(p_id uuid, p_data jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+  all_periods constant text[] := array['오후 1면학', '오후 2면학', '저녁 1면학', '저녁 2면학', '저녁 3면학'];
+  device_note constant text := '3면학 전자기기 필요';
+  requested text[];
+  day date;
+  chosen text[];
+  lead text;
+  names text[];
+  teacher_name text;
+  place text := btrim(regexp_replace(coalesce(p_data ->> 'location', ''), '\s+', ' ', 'g'));
+  remarks text[];
+  bad text;
+  existing public.activities;
+  saved public.activities;
+begin
+  if me.role <> 'teacher' then
+    raise exception '탐활서는 선생님만 발급하고 수정할 수 있어요.' using errcode = 'P0001';
+  end if;
+  if p_id is null or jsonb_typeof(p_data -> 'periods') is distinct from 'array'
+    or jsonb_typeof(p_data -> 'students') is distinct from 'array'
+    or jsonb_typeof(p_data -> 'notes') is distinct from 'array' then
+    raise exception '탐활 정보를 확인해주세요.' using errcode = 'P0001';
+  end if;
+
+  begin
+    if coalesce(p_data ->> 'date', '') !~ '^\d{4}-\d{2}-\d{2}$' then
+      raise exception 'invalid date';
+    end if;
+    day := (p_data ->> 'date')::date;
+  exception when others then
+    raise exception '탐활 날짜를 확인해주세요.' using errcode = 'P0001';
+  end;
+
+  requested := array(select jsonb_array_elements_text(p_data -> 'periods'));
+  if cardinality(requested) = 0 or not requested <@ all_periods then
+    raise exception '탐활 시간을 선택해주세요.' using errcode = 'P0001';
+  end if;
+  chosen := array(select x from unnest(all_periods) with ordinality t(x, n) where x = any (requested) order by n);
+
+  select p.username into lead from public.profiles p
+  where lower(p.username) = lower(btrim(coalesce(p_data ->> 'representative', ''))) and p.managed and p.role <> 'teacher';
+  if lead is null then
+    raise exception '대표 학생을 회원 목록에서 선택해주세요.' using errcode = 'P0001';
+  end if;
+
+  if jsonb_array_length(p_data -> 'students') > 100 then
+    raise exception '인원은 100명까지 선택할 수 있어요.' using errcode = 'P0001';
+  end if;
+  select left(x, 30) into bad
+  from jsonb_array_elements_text(p_data -> 'students') x
+  where not exists (
+    select 1 from public.profiles p
+    where lower(p.username) = lower(btrim(x)) and p.managed and p.role <> 'teacher'
+  ) limit 1;
+  if bad is not null then
+    raise exception '학생 회원이 아닌 이름이 있어요: %', bad using errcode = 'P0001';
+  end if;
+  names := array[lead] || array(
+    select p.username
+    from jsonb_array_elements_text(p_data -> 'students') with ordinality t(x, n)
+    join public.profiles p on lower(p.username) = lower(btrim(x)) and p.managed
+    where p.username <> lead
+    group by p.username order by min(n)
+  );
+  if cardinality(names) > 100 then
+    raise exception '인원은 대표를 포함해 100명까지 선택할 수 있어요.' using errcode = 'P0001';
+  end if;
+
+  select p.username into teacher_name from public.profiles p
+  where lower(p.username) = lower(btrim(coalesce(p_data ->> 'teacher', ''))) and p.managed and p.role = 'teacher';
+  if teacher_name is null then
+    raise exception '담당교사는 교사 권한이 있는 회원만 선택할 수 있어요.' using errcode = 'P0001';
+  end if;
+  if place = '' or char_length(place) > 120 then
+    raise exception '탐활 장소를 120자 이내로 입력해주세요.' using errcode = 'P0001';
+  end if;
+
+  remarks := array(
+    select x from (
+      select btrim(regexp_replace(v, '\s+', ' ', 'g')) x, min(n) n
+      from jsonb_array_elements_text(p_data -> 'notes') with ordinality t(v, n) group by 1
+    ) u where x <> '' order by n
+  );
+  if cardinality(remarks) > 10 or exists (select 1 from unnest(remarks) x where char_length(x) > 60) then
+    raise exception '비고는 10개까지, 하나에 60자까지 쓸 수 있어요.' using errcode = 'P0001';
+  end if;
+  if device_note = any (remarks) and not '저녁 3면학' = any (chosen) then
+    raise exception '‘3면학 전자기기 필요’는 저녁 3면학을 선택했을 때만 쓸 수 있어요.' using errcode = 'P0001';
+  end if;
+
+  select * into existing from public.activities a where a.id = p_id;
+  if existing.deleted then
+    raise exception '이미 삭제된 탐활서예요.' using errcode = 'P0001';
+  end if;
+  insert into public.activities as a
+    (id, held_on, periods, representative, students, teacher, location, notes, created_by)
+  values (p_id, day, chosen, lead, names, teacher_name, place, remarks, me.username)
+  on conflict (id) do update
+  set held_on = excluded.held_on, periods = excluded.periods, representative = excluded.representative,
+      students = excluded.students, teacher = excluded.teacher, location = excluded.location,
+      notes = excluded.notes, updated_at = now()
+  returning * into saved;
+  return public.activity_json(saved);
+end;
+$$;
+
+create or replace function public.activity_delete(p_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  if me.role not in ('teacher', 'admin') then
+    raise exception '탐활서를 삭제할 권한이 없어요.' using errcode = 'P0001';
+  end if;
+  update public.activities a set deleted = true, updated_at = now() where a.id = p_id and not a.deleted;
+  if not found then
+    raise exception '이미 삭제된 탐활서예요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+-- 학교 명단. 작성 금지와 최초 관리자 여부는 관리자에게만 보냅니다.
+create or replace function public.school_roster()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'username', p.username, 'studentId', coalesce(p.student_id, ''), 'role', p.role,
+      'profileImageUrl', coalesce(p.profile_image_url, '')
+    ) || case when me.role = 'admin'
+      then jsonb_build_object('muted', p.muted, 'isFounder', p.founder) else '{}'::jsonb end
+    order by coalesce(p.student_id, ''), p.username)
+    from public.profiles p where p.managed
+  ), '[]'::jsonb);
+end;
+$$;
+
+create or replace function public.my_profile()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  return jsonb_build_object(
+    'username', me.username, 'studentId', coalesce(me.student_id, ''), 'role', me.role, 'muted', me.muted,
+    'profileImageUrl', coalesce(me.profile_image_url, ''),
+    'postCount', (select count(*) from public.posts p where p.author_id = me.id and not p.deleted),
+    'commentCount', (select count(*) from public.post_comments c where c.author_id = me.id and not c.deleted)
+  );
+end;
+$$;
+
+-- ── 8. 시트의 게시판·탐활서 옮기기 (dm-bridge만 호출) ─────────────────
+-- 이미 있는 id는 건너뛰므로, 다시 실행해도 여기서 고치거나 지운 내용이 되돌아가지 않습니다.
+create or replace function public.content_import(p_data jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  post_count integer;
+  comment_count integer;
+  activity_count integer;
+begin
+  insert into public.posts
+    (id, author_id, author, title, content, file_url, file_name, likes, views, created_at, updated_at)
+  select i.id, p.id, i.author, i.title, i.content, nullif(i.file_url, ''), nullif(i.file_name, ''),
+         coalesce(i.likes, 0), coalesce(i.views, 0), i.created_at, i.updated_at
+  from jsonb_to_recordset(coalesce(p_data -> 'posts', '[]'::jsonb)) as i(
+    id uuid, author text, title text, content text, file_url text, file_name text,
+    likes integer, views integer, created_at timestamptz, updated_at timestamptz)
+  left join public.profiles p on lower(p.username) = lower(btrim(i.author)) and p.managed
+  on conflict (id) do nothing;
+  get diagnostics post_count = row_count;
+
+  insert into public.post_comments (id, post_id, author_id, author, content, created_at)
+  select i.id, i.post_id, p.id, i.author, i.content, i.created_at
+  from jsonb_to_recordset(coalesce(p_data -> 'comments', '[]'::jsonb)) as i(
+    id uuid, post_id uuid, author text, content text, created_at timestamptz)
+  join public.posts t on t.id = i.post_id
+  left join public.profiles p on lower(p.username) = lower(btrim(i.author)) and p.managed
+  on conflict (id) do nothing;
+  get diagnostics comment_count = row_count;
+
+  -- 좋아요 수는 글에 이미 들어 있으므로, 누가 눌렀는지만 옮깁니다.
+  insert into public.post_likes (post_id, user_id)
+  select i.post_id, p.id
+  from jsonb_to_recordset(coalesce(p_data -> 'likes', '[]'::jsonb)) as i(post_id uuid, username text)
+  join public.posts t on t.id = i.post_id
+  join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
+  on conflict do nothing;
+
+  insert into public.activities
+    (id, held_on, periods, representative, students, teacher, location, notes, created_by, created_at, updated_at)
+  select i.id, nullif(i.date, '')::date, i.periods, i.representative, i.students, i.teacher, i.location,
+         i.notes, i.created_by, i.created_at, i.created_at
+  from jsonb_to_recordset(coalesce(p_data -> 'activities', '[]'::jsonb)) as i(
+    id uuid, date text, periods text[], representative text, students text[], teacher text,
+    location text, notes text[], created_by text, created_at timestamptz)
+  on conflict (id) do nothing;
+  get diagnostics activity_count = row_count;
+
+  return jsonb_build_object('posts', post_count, 'comments', comment_count, 'activities', activity_count);
+end;
+$$;
+
+-- ── 9. 함수 실행 권한 ────────────────────────────────────────────────
 
 revoke all on function public.update_dm_conversation_preview() from public, anon, authenticated;
 revoke all on function public.dm_is_member() from public, anon;
@@ -643,8 +1270,28 @@ revoke all on function public.dm_threads() from public, anon;
 revoke all on function public.dm_history(text, timestamptz, uuid, integer) from public, anon;
 revoke all on function public.dm_find_member(text) from public, anon, authenticated;
 revoke all on function public.member_set_credential(text, text) from public, anon, authenticated;
-revoke all on function public.member_login(text, text, text) from public, anon, authenticated;
-revoke all on function public.dm_save_member(uuid, text, text, boolean, text, text, text, text) from public, anon, authenticated;
+revoke all on function public.member_login(text, text, text, text) from public, anon, authenticated;
+revoke all on function public.member_save(uuid, jsonb) from public, anon, authenticated;
+revoke all on function public.member_import_credentials(jsonb) from public, anon, authenticated;
+revoke all on function public.server_setting_get(text) from public, anon, authenticated;
+revoke all on function public.server_setting_set(text, text) from public, anon, authenticated;
+revoke all on function public.content_import(jsonb) from public, anon, authenticated;
+revoke all on function public.require_member(boolean) from public, anon, authenticated;
+revoke all on function public.post_json(public.posts, uuid, boolean) from public, anon, authenticated;
+revoke all on function public.activity_json(public.activities) from public, anon, authenticated;
+revoke all on function public.checked_upload(text, text, text, text) from public, anon, authenticated;
+revoke all on function public.board_list(integer) from public, anon;
+revoke all on function public.board_open(uuid) from public, anon;
+revoke all on function public.board_save(uuid, text, text, text, text) from public, anon;
+revoke all on function public.board_delete(uuid) from public, anon;
+revoke all on function public.board_like(uuid) from public, anon;
+revoke all on function public.comment_add(uuid, uuid, text) from public, anon;
+revoke all on function public.comment_delete(uuid) from public, anon;
+revoke all on function public.activity_list() from public, anon;
+revoke all on function public.activity_save(uuid, jsonb) from public, anon;
+revoke all on function public.activity_delete(uuid) from public, anon;
+revoke all on function public.school_roster() from public, anon;
+revoke all on function public.my_profile() from public, anon;
 revoke all on function public.dm_revoke_sessions(text) from public, anon, authenticated;
 revoke all on function public.dm_import(jsonb) from public, anon, authenticated;
 
@@ -653,9 +1300,25 @@ grant execute on function public.dm_send(uuid, text, text, text, text) to authen
 grant execute on function public.dm_threads() to authenticated;
 grant execute on function public.dm_history(text, timestamptz, uuid, integer) to authenticated;
 grant execute on function public.dm_find_member(text) to service_role;
-grant execute on function public.dm_save_member(uuid, text, text, boolean, text, text, text, text) to service_role;
+grant execute on function public.member_save(uuid, jsonb) to service_role;
+grant execute on function public.member_import_credentials(jsonb) to service_role;
+grant execute on function public.server_setting_get(text) to service_role;
+grant execute on function public.server_setting_set(text, text) to service_role;
+grant execute on function public.content_import(jsonb) to service_role;
+grant execute on function public.board_list(integer) to authenticated;
+grant execute on function public.board_open(uuid) to authenticated;
+grant execute on function public.board_save(uuid, text, text, text, text) to authenticated;
+grant execute on function public.board_delete(uuid) to authenticated;
+grant execute on function public.board_like(uuid) to authenticated;
+grant execute on function public.comment_add(uuid, uuid, text) to authenticated;
+grant execute on function public.comment_delete(uuid) to authenticated;
+grant execute on function public.activity_list() to authenticated;
+grant execute on function public.activity_save(uuid, jsonb) to authenticated;
+grant execute on function public.activity_delete(uuid) to authenticated;
+grant execute on function public.school_roster() to authenticated;
+grant execute on function public.my_profile() to authenticated;
 grant execute on function public.member_set_credential(text, text) to service_role;
-grant execute on function public.member_login(text, text, text) to service_role;
+grant execute on function public.member_login(text, text, text, text) to service_role;
 grant execute on function public.dm_revoke_sessions(text) to service_role;
 grant execute on function public.dm_import(jsonb) to service_role;
 

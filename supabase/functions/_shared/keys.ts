@@ -49,3 +49,30 @@ export async function loginToken(secret: string, username: string, ttlSec: numbe
   })));
   return `f1_${body}.${base64Url(await hmac(await derivedKey(secret, "gwakuri-login-token-v1"), body))}`;
 }
+
+// ── 시트에서 옮겨 온 비밀번호 확인 ──
+// Apps Script의 passwordHash_(v2)와 같은 계산입니다. 여기에 필요한 PASSWORD_PEPPER는
+// DM_BRIDGE_SECRET으로 암호화해 저장하므로, DB만 유출되어서는 쓸 수 없습니다.
+
+export async function legacyPasswordHash(pepper: string, salt: string, password: string): Promise<string> {
+  const hash = await hmac(encoder.encode(pepper), `gwakuri-password-v2\u0000${salt}\u0000${password}`);
+  return "v2$" + btoa(String.fromCharCode(...hash));
+}
+
+async function settingsKey(secret: string): Promise<CryptoKey> {
+  const raw = await derivedKey(secret, "gwakuri-settings-v1");
+  return await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+export async function encryptSetting(secret: string, value: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await settingsKey(secret), encoder.encode(value));
+  return `${btoa(String.fromCharCode(...iv))}.${btoa(String.fromCharCode(...new Uint8Array(data)))}`;
+}
+
+export async function decryptSetting(secret: string, stored: string): Promise<string> {
+  const [iv, data] = stored.split(".").map((part) => Uint8Array.from(atob(part), (char) => char.charCodeAt(0)));
+  return new TextDecoder().decode(
+    await crypto.subtle.decrypt({ name: "AES-GCM", iv }, await settingsKey(secret), data),
+  );
+}

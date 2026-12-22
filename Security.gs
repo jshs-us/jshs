@@ -13,10 +13,6 @@ var Security = (function () {
       verifyEmailCode: { limit: 10, windowSec: 600 },
       getUploadSignature: { limit: 20, windowSec: 3600 },
       updateStudentId: { limit: 5, windowSec: 60 },
-      createPostDirect: { limit: 10, windowSec: 600 },
-      updatePost: { limit: 20, windowSec: 600 },
-      addComment: { limit: 20, windowSec: 300 },
-      sendDm: { limit: 30, windowSec: 60 },
       getDmSession: { limit: 20, windowSec: 300 },
       ensureDmPeer: { limit: 30, windowSec: 300 },
       fineSubmitProof: { limit: 10, windowSec: 3600 },
@@ -28,12 +24,8 @@ var Security = (function () {
       'zip', '7z', 'rar', 'json', 'ipynb', 'py', 'c', 'cpp', 'java', 'tex', 'ggb', 'stl'],
     PUBLIC_ACTIONS: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
     ADMIN_ONLY: ['listUsers', 'setRole', 'setMuted', 'resetPassword', 'kickUser'],
-    MANAGER_UP: ['adminDeletePost'],
     // 동시에 여러 번 눌러 제한을 피하면 안 되는 요청은 잠그고 셉니다. 나머지는 서로 기다리지 않습니다.
     STRICT_RATE: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
-    // 탐활은 교사만 발급·수정합니다. 관리자는 잘못된 기록을 삭제만 할 수 있습니다.
-    TEACHER_ONLY: ['activityCreate', 'activityUpdate'],
-    ACTIVITY_DELETERS: ['activityDelete'],
     FINE_ADMIN_ONLY: ['fineListAll', 'fineCreate', 'fineUpdateStatus']
   };
 
@@ -361,20 +353,8 @@ var Security = (function () {
       if (CONFIG.ADMIN_ONLY.indexOf(action) >= 0 && user.role !== 'admin') {
         return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
       }
-      if (CONFIG.MANAGER_UP.indexOf(action) >= 0 && user.role !== 'admin' && user.role !== 'manager') {
-        return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
-      }
-      if (CONFIG.TEACHER_ONLY.indexOf(action) >= 0 && user.role !== 'teacher') {
-        return { ok: false, response: { success: false, message: '탐활서는 선생님만 발급하고 수정할 수 있어요.', code: 'FORBIDDEN' } };
-      }
-      if (CONFIG.ACTIVITY_DELETERS.indexOf(action) >= 0 && user.role !== 'admin' && user.role !== 'teacher') {
-        return { ok: false, response: { success: false, message: '탐활 관리 권한이 없어요.', code: 'FORBIDDEN' } };
-      }
       if (CONFIG.FINE_ADMIN_ONLY.indexOf(action) >= 0 && CONFIG.FINE_ADMINS.indexOf(user.username) < 0) {
         return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
-      }
-      if (user.muted && ['createPostDirect', 'updatePost', 'addComment', 'sendDm'].indexOf(action) >= 0) {
-        return { ok: false, response: { success: false, message: '작성 금지 상태예요.', code: 'MUTED' } };
       }
       if (!isPublic) {
         if (isFastToken(params.authToken)) recordFastLogin_(user.username);

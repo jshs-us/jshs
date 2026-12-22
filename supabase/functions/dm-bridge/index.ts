@@ -1,4 +1,4 @@
-// 과학구리 회원 연결 함수 (DM·빠른 로그인 준비)
+// 과학구리 회원 연결 함수 (회원·비밀번호 반영, 시트 데이터 옮기기)
 //
 // Google Apps Script(회원·로그인 원본)만 호출합니다. 브라우저와 앱은 호출하지 않습니다.
 // 모든 요청은 DM_BRIDGE_SECRET으로 만든 HMAC 서명이 있어야 하며, 2분이 지나면 거부됩니다.
@@ -6,20 +6,22 @@
 // 배포: supabase functions deploy dm-bridge --no-verify-jwt
 // 비밀값: supabase secrets set DM_BRIDGE_SECRET=...
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { passwordSecret, secretKey } from "../_shared/keys.ts";
+import { encryptSetting, passwordSecret, secretKey } from "../_shared/keys.ts";
 
 const MAX_CLOCK_SKEW_SEC = 120;
 const MAX_MEMBERS = 50;
-const MAX_MESSAGES = 300;
+const MAX_ROWS = 300;
 
 type Member = {
   username: string;
   image: string;
   role: string;
-  studentId: string;
+  student_id: string;
   muted: boolean;
+  founder: boolean;
   cloud: string;
   folder: string;
+  board_cloud: string;
 };
 
 class BridgeError extends Error {
@@ -66,17 +68,19 @@ function readUsername(value: unknown): string {
 function readMember(value: unknown): Member {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
   const text = (key: string) => typeof raw[key] === "string" ? (raw[key] as string).trim() : "";
-  const cloud = text("cloud");
+  const cloudName = (key: string) => /^[A-Za-z0-9_-]{1,100}$/.test(text(key)) ? text(key) : "";
   const folder = text("folder");
   const image = text("image");
   return {
     username: readUsername(raw.username),
     image: image.startsWith("https://res.cloudinary.com/") && image.length <= 1000 ? image : "",
     role: ["user", "manager", "admin", "teacher"].includes(text("role")) ? text("role") : "user",
-    studentId: text("studentId").slice(0, 20),
+    student_id: text("studentId").slice(0, 20),
+    founder: raw.founder === true,
     muted: raw.muted === true,
     // 아래 두 값은 DB에서 주소 검사용 패턴에 들어가므로 안전한 글자만 받습니다.
-    cloud: /^[A-Za-z0-9_-]{1,100}$/.test(cloud) ? cloud : "",
+    cloud: cloudName("cloud"),
+    board_cloud: cloudName("boardCloud"),
     folder: /^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(folder) ? folder : "",
   };
 }
@@ -94,16 +98,7 @@ function createBridge(admin: any, bridgeSecret: string) {
   }
 
   async function save(id: string, member: Member): Promise<string> {
-    return (await rpc("dm_save_member", {
-      p_id: id,
-      p_username: member.username,
-      p_image: member.image,
-      p_muted: member.muted,
-      p_cloud: member.cloud,
-      p_folder: member.folder,
-      p_role: member.role,
-      p_student_id: member.studentId,
-    })) as string;
+    return (await rpc("member_save", { p_id: id, p_member: member })) as string;
   }
 
   /** 회원의 Supabase 계정을 찾거나 만들고, 최신 정보로 맞춘 뒤 id를 돌려줍니다. */
@@ -181,13 +176,35 @@ function createBridge(admin: any, bridgeSecret: string) {
       return {};
     },
 
+    /** 시트에 있던 비밀번호 해시를 옮겨, 첫 로그인부터 빠른 경로를 쓰게 합니다. */
+    async legacyCredentials(payload: Record<string, unknown>) {
+      const pepper = typeof payload.pepper === "string" ? payload.pepper : "";
+      if (pepper.length < 32 || !Array.isArray(payload.items) || payload.items.length > MAX_MEMBERS) {
+        throw new BridgeError(400, "비밀번호 정보가 올바르지 않아요.");
+      }
+      await rpc("server_setting_set", {
+        p_key: "legacy_password_pepper",
+        p_value: await encryptSetting(bridgeSecret, pepper),
+      });
+      return { count: await rpc("member_import_credentials", { p_items: payload.items }) };
+    },
+
+    /** 게시글·댓글·좋아요·탐활서를 옮깁니다. */
+    async content(payload: Record<string, unknown>) {
+      const data = (payload.data || {}) as Record<string, unknown>;
+      if (Object.values(data).some((rows) => !Array.isArray(rows) || rows.length > MAX_ROWS)) {
+        throw new BridgeError(400, "옮길 데이터가 올바르지 않아요.");
+      }
+      return (await rpc("content_import", { p_data: data })) as Record<string, unknown>;
+    },
+
     async forget(payload: Record<string, unknown>) {
       await rpc("member_set_credential", { p_username: readUsername(payload.username), p_secret: null });
       return {};
     },
 
     async import(payload: Record<string, unknown>) {
-      if (!Array.isArray(payload.messages) || payload.messages.length > MAX_MESSAGES) {
+      if (!Array.isArray(payload.messages) || payload.messages.length > MAX_ROWS) {
         throw new BridgeError(400, "메시지 목록이 올바르지 않아요.");
       }
       return (await rpc("dm_import", { p_messages: payload.messages })) as Record<string, unknown>;

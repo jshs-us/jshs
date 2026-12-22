@@ -146,6 +146,8 @@
 <script src="config.js"></script>
 <script src="native-bridge.js"></script>
 <script src="common.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="api.js"></script>
 <script>
 (function(){
   const session = window.GwakuriAuth.getSession();
@@ -183,12 +185,9 @@
     return isNaN(date.getTime()) ? '날짜 미정' : date.toLocaleDateString('ko-KR', { year:'numeric', month:'long', day:'numeric', weekday:'short' });
   }
 
-  async function call(action, params, fallback){
-    let result;
-    try{ result = await window.GwakuriAuth.call(action, params); }
-    catch(error){ throw new Error('연결에 실패했어요. 인터넷 연결을 확인하고 다시 시도해주세요.'); }
-    if(!result || !result.success) throw new Error(result && result.message || fallback);
-    return result;
+  function rpc(name, params){
+    return window.GwakuriApi ? window.GwakuriApi.rpc(name, params)
+      : Promise.reject(new Error('연결 준비에 실패했어요. 페이지를 새로고침해주세요.'));
   }
 
   // ── 목록 ──────────────────────────────────────────────────────────
@@ -232,7 +231,7 @@
 
   async function loadActivities(){
     try{
-      activities = (await call('activityList', {}, '탐활 목록을 불러오지 못했어요.')).activities;
+      activities = await rpc('activity_list');
       renderList();
     }catch(error){
       list.innerHTML = `<p class="activity-empty">${escapeHtml(error.message)}<br><button class="activity-secondary" type="button" data-reload="1" style="margin-top:12px">다시 불러오기</button></p>`;
@@ -251,7 +250,7 @@
       if(!confirm('이 탐활서를 삭제할까요?')) return;
       button.disabled = true;
       try{
-        await call('activityDelete', { id: button.dataset.delete }, '탐활서를 삭제하지 못했어요.');
+        await rpc('activity_delete', { p_id: button.dataset.delete });
         activities = activities.filter(item=>item.id !== button.dataset.delete);
         if(draft && draft.id === button.dataset.delete) closeForm();
         renderList();
@@ -274,16 +273,16 @@
   if(!isTeacher) return;
 
   // ── 발급·수정 (교사) ──────────────────────────────────────────────
-  $('activity-create').hidden = false;
+  $('activity-create').hidden = !window.GwakuriApi;
   let rosterError = '';
 
   async function loadRoster(){
     rosterError = '';
     try{
-      const roster = await call('listSchoolStudents', {}, '학생 명단을 불러오지 못했어요.');
-      members = roster.classes.reduce((all, item)=>all.concat(item.students), []).concat(roster.unassigned)
+      const roster = await rpc('school_roster');
+      members = roster.filter(member=>member.role !== 'teacher')
         .map(student=>({ name: student.username, studentId: student.studentId }));
-      teachers = roster.teachers.map(teacher=>teacher.username);
+      teachers = roster.filter(member=>member.role === 'teacher').map(teacher=>teacher.username);
     }catch(error){
       rosterError = error.message;
     }
@@ -298,6 +297,7 @@
   function openForm(activity){
     draft = {
       id: activity ? activity.id : '',
+      newId: window.GwakuriApi.newId(), // 연결이 끊겨 다시 눌러도 한 장만 발급됩니다.
       periods: activity ? activity.periods.filter(period=>PERIODS.includes(period)) : [],
       lead: activity ? activity.representative : '',
       others: activity ? activity.students.filter(name=>!same(name, activity.representative)) : [],
@@ -482,12 +482,11 @@
     buttons.forEach(button=>{ button.disabled = true; });
     setStatus(editing.id ? '수정하는 중...' : '발급하는 중...');
     try{
-      const result = await call(editing.id ? 'activityUpdate' : 'activityCreate', {
-        id: editing.id, date: $('activity-date').value, periods: JSON.stringify(editing.periods),
-        representative: editing.lead, students: JSON.stringify(editing.others),
-        teacher: $('activity-teacher').value, location: location, notes: JSON.stringify(editing.notes)
-      }, '탐활서를 저장하지 못했어요.');
-      activities = activities.filter(item=>item.id !== result.activity.id).concat(result.activity);
+      const saved = await rpc('activity_save', { p_id: editing.id || editing.newId, p_data: {
+        date: $('activity-date').value, periods: editing.periods, representative: editing.lead, students: editing.others,
+        teacher: $('activity-teacher').value, location: location, notes: editing.notes
+      } });
+      activities = activities.filter(item=>item.id !== saved.id).concat(saved);
       closeForm();
       renderList();
     }catch(error){

@@ -3,7 +3,7 @@
 웹사이트: <https://jshs-us.github.io/jshs/>
 
 ## 버전
-`jshs-us v1.9.2 [연동 속도 개선]`
+`jshs-us v1.9.3 [로그인·게시판·탐활서 속도 개선]`
 
 ## 주요 기능
 - 과제 및 최근 과제 미리보기
@@ -45,20 +45,29 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
 
 최소화는 코드를 숨기는 보안 기능이 아닙니다. 사이트에 전달된 코드는 브라우저 개발자 도구로 확인할 수 있고, 저장소가 공개라면 원본도 저장소에서 볼 수 있습니다. 비밀번호, API 비밀키, 토큰 서명키 등 비밀값은 프론트엔드에 넣지 말고 서버 스크립트 속성에만 보관하세요. 저장소 원본까지 비공개로 유지하려면 저장소 공개 범위와 GitHub Pages 사용 조건을 확인해야 합니다.
 
-## DM·빠른 로그인(Supabase) 설치
+## Supabase 설치
 
-회원과 로그인은 계속 Google Sheets가 원본이고, DM만 Supabase를 사용합니다. 로그인한 회원이 처음 DM을 열 때 Apps Script(`DmBridge.gs`)가 Edge Function(`dm-bridge`)에 서명된 요청을 보내 1회용 토큰을 받고, 이후 화면(`dm.js`)은 Supabase와 직접 통신합니다. 새 메시지는 DB 트리거가 각 회원의 비공개 Broadcast 채널로 보냅니다. 회원의 실제 이메일은 Supabase로 보내지 않습니다.
+| 데이터 | 원본 | 화면이 읽고 쓰는 곳 |
+| --- | --- | --- |
+| 회원, 비밀번호, 이메일 | Google Sheets | 로그인·명단은 Supabase 사본, 변경은 Apps Script |
+| DM, 게시판, 탐활서 | Supabase | Supabase (`api.js`) |
+| 벌금, 이스터에그, 기기 토큰 | Google Sheets | Apps Script |
 
-빠른 로그인은 `member-login` 함수가 처리합니다. 비밀번호의 원본은 `회원` 탭이고, 회원이 기존 방식으로 한 번 로그인에 성공하면 비밀번호를 비밀키로 변환한 뒤 bcrypt로 해시해 Supabase에 저장합니다. 그다음 로그인부터는 시트를 거치지 않습니다. 아이디당 5분에 8번 틀리면 잠기고, 비밀번호 변경·초기화·탈퇴 때는 저장된 해시를 먼저 지우며, 비밀번호 변경·초기화 때 지우지 못하면 변경을 중단합니다. 빠른 로그인이 실패하거나 멈춰도 기존 로그인으로 자동 전환됩니다. 비밀번호는 `회원` 탭에서 직접 고치지 말고 화면이나 `resetMemberPasswordFromEditor`로 바꾸세요.
+- **로그인:** `member-login` 함수가 비밀번호를 비밀키로 변환한 뒤 bcrypt 해시와 비교합니다. 시트의 기존 해시(v2)는 bcrypt로 한 번 더 감싸 옮기고, 첫 로그인 때 새 형식으로 바꿉니다. 아이디당 5분에 8번 틀리면 잠깁니다. 실패하거나 멈추면 기존 Apps Script 로그인으로 자동 전환됩니다.
+- **권한:** 게시판·탐활서·DM은 표에 직접 접근할 수 없고, 로그인한 회원과 권한을 검사하는 DB 함수로만 읽고 씁니다.
+- **회원 변경:** 가입, 권한, 작성 금지, 학번, 프로필, 탈퇴는 바로 반영되고, 시트를 직접 고친 내용은 매일 새벽 점검 때 반영됩니다(`setupInactivityMaintenance` 필요). 비밀번호와 탈퇴는 시트에서 직접 고치지 말고 화면이나 `resetMemberPasswordFromEditor`를 사용하세요.
+- 회원의 실제 이메일은 Supabase로 보내지 않습니다. 시트의 `DM`, `게시글`, `댓글`, `좋아요`, `탐활` 탭은 옮기기 전 기록으로만 남습니다.
 
 1. Supabase SQL Editor에서 `supabase/schema.sql` 전체를 실행합니다. 이전 버전을 실행한 적이 있어도 됩니다.
-2. Supabase Authentication 설정에서 새 회원가입 허용(Allow new users to sign up)을 끕니다. Email 제공자는 켜 둡니다. 학교처럼 여러 명이 같은 IP를 쓰는 곳에서는 Authentication > Rate Limits의 토큰 확인(token verifications) 한도를 150 정도로 올립니다.
-3. Apps Script에 `DmBridge.gs`를 추가하고 나머지 두 파일도 최신 내용으로 바꿉니다. 스크립트 속성에 `SUPABASE_URL`을 추가한 뒤 `setupDmBridge`를 실행합니다. 외부 서비스 연결 권한을 묻는 창이 나오면 허용합니다.
-4. 스크립트 속성에 생긴 `DM_BRIDGE_SECRET` 값을 Supabase Edge Functions > Secrets에 같은 이름으로 넣고, `supabase functions deploy dm-bridge --no-verify-jwt`와 `supabase functions deploy member-login --no-verify-jwt`로 두 함수를 배포합니다. 사이트 주소가 바뀌면 `member-login/index.ts`의 `allowedOrigins`도 바꿔야 합니다.
-5. Apps Script에서 `migrateDmToSupabase`를 실행해 회원과 기존 DM을 옮깁니다. 여러 번 실행해도 중복되지 않습니다.
-6. Apps Script 배포 관리에서 기존 배포를 **새 버전**으로 수정합니다. 새 배포를 만들면 주소가 바뀌므로 주의하세요. 그다음 사이트를 푸시하고 `migrateDmToSupabase`를 한 번 더 실행해 그 사이의 메시지를 옮깁니다.
+2. Authentication에서 새 회원가입 허용(Allow new users to sign up)을 끕니다. Email 제공자는 켜 둡니다. 여러 명이 같은 IP를 쓰는 학교에서는 Rate Limits의 토큰 확인(token verifications) 한도를 150 정도로 올립니다.
+3. Apps Script에 `.gs` 파일 3개를 넣고, 스크립트 속성에 `SUPABASE_URL`을 추가한 뒤 `setupDmBridge`를 실행합니다.
+4. 스크립트 속성에 생긴 `DM_BRIDGE_SECRET` 값을 Supabase Edge Functions > Secrets에 같은 이름으로 넣고, 두 함수를 배포합니다.
+   - `supabase functions deploy dm-bridge --no-verify-jwt`
+   - `supabase functions deploy member-login --no-verify-jwt`
+5. Apps Script 배포 관리에서 기존 배포를 **새 버전**으로 수정합니다. 새 배포를 만들면 주소가 바뀌므로 주의하세요.
+6. Apps Script에서 `migrateToSupabase`를 실행한 뒤 사이트를 푸시합니다. 이 함수는 여러 번 실행해도 중복되지 않고, 사이트에서 고치거나 지운 내용을 되돌리지 않습니다.
 
-`DM_BRIDGE_SECRET`은 저장소나 프론트엔드에 넣지 마세요. `config.js`의 `SUPABASE_PUBLISHABLE_KEY`는 공개용 키라 노출되어도 됩니다. `vendor/supabase.js`는 supabase-js 배포본(MIT)입니다.
+`DM_BRIDGE_SECRET`은 저장소나 프론트엔드에 넣지 마세요. 이 값을 바꾸면 회원들이 한 번씩 기존 로그인을 거쳐야 하고, 다시 `migrateToSupabase`를 실행해야 합니다. `config.js`의 `SUPABASE_PUBLISHABLE_KEY`는 공개용 키라 노출되어도 됩니다. 사이트 주소가 바뀌면 `member-login/index.ts`의 `allowedOrigins`도 바꿔야 합니다. `vendor/supabase.js`는 supabase-js 배포본(MIT)입니다.
 
 ## Apps Script 백엔드 설치
 
