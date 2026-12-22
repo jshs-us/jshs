@@ -79,6 +79,8 @@
 #gwauri-board .detail-title{font-size:24px;font-weight:800;margin:0 0 14px;color:var(--navy-deep);}
 #gwauri-board .detail-content{font-size:17px;line-height:1.8;white-space:pre-wrap;margin:22px 0 26px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:24px 0;}
 #gwauri-board .detail-actions{display:flex;justify-content:space-between;align-items:center;}
+#gwauri-board button:disabled{opacity:.55;cursor:default;}
+#gwauri-board .post-item:focus-visible{outline:2px solid var(--navy);}
 #gwauri-board .like-btn{background:#fffbde;color:#8a6d00;border:1px solid #f0e28a;}
 #gwauri-board .like-btn:hover{background:var(--yellow);border-color:var(--yellow);}
 #gwauri-board .loading{text-align:center;color:var(--muted);font-size:16px;padding:60px 0;}
@@ -110,6 +112,19 @@
   #gwauri-board .gb-body{padding:18px 14px 24px;}
   .board-wrap{padding:18px 12px 40px;}
   .board-head-row{margin-bottom:18px;}
+  #gwauri-board{font-size:16px;border-radius:14px;}
+  #gwauri-board .write-box,#gwauri-board .detail-box,#gwauri-board .auth-box{padding:16px;}
+  #gwauri-board .post-item{padding:16px;}
+  #gwauri-board .post-title{font-size:18px;overflow-wrap:anywhere;}
+  #gwauri-board .detail-title{font-size:20px;overflow-wrap:anywhere;}
+  #gwauri-board .detail-content{font-size:16px;padding:18px 0;overflow-wrap:anywhere;}
+  #gwauri-board button{min-height:44px;padding:11px 16px;font-size:15px;}
+  #gwauri-board .write-actions{flex-wrap:wrap;}
+  #gwauri-board .detail-actions{flex-wrap:wrap;gap:10px;}
+  #gwauri-board .detail-actions>div{flex-wrap:wrap;justify-content:flex-end;}
+  #gwauri-board .comment-form{flex-direction:column;}
+  #gwauri-board .comment-form button{align-self:flex-end;}
+  #gwauri-board .post-item-delete,#gwauri-board .file-remove,#gwauri-board .comment-delete{min-height:36px;padding:6px 12px;font-size:13px;}
 }
 </style>
 </head>
@@ -147,149 +162,236 @@
 <script src="common.js"></script>
 <script>
 (function(){
-const SCRIPT_URL=(window.APP_CONFIG && window.APP_CONFIG.SCRIPT_URL) || "";
-// ── 사진/파일 업로드: Cloudinary ──────────────────
-const MAX_FILE_SIZE=50*1024*1024; // 1회 업로드 용량 상한(50MB). 실제 상한은 Cloudinary 계정 플랜(무료 플랜은 이미지/일반파일 10MB, 동영상 100MB)을 따름
+const MAX_FILE_SIZE=50*1024*1024; // 1회 업로드 용량 상한(50MB). 실제 상한은 Cloudinary 계정 플랜을 따름
+const CACHE_KEY="gwakuriBoardPosts";
 
 // ── 로그인 세션은 common.js(GwakuriAuth)에서 공유 ──────────────────
-const _session=(window.GwakuriAuth&&window.GwakuriAuth.getSession())||null;
-let S={user:_session?_session.username:null,role:_session?_session.role:null,muted:_session?!!_session.muted:false,view:"list",posts:[],currentPost:null,comments:[],selectedFile:null,uploading:false};
+const session=(window.GwakuriAuth&&window.GwakuriAuth.getSession())||null;
+if(!session)return; // 로그인 화면은 common.js가 보여 줍니다.
+const S={user:session.username,role:session.role,muted:!!session.muted,posts:null,post:null,comments:null,selectedFile:null,draft:{title:"",content:""},listError:""};
+const canManage=S.role==="admin"||S.role==="manager";
 
 const app=document.getElementById("gb-app"),userbar=document.getElementById("gb-userbar");
-function call(a,p){return window.GwakuriAuth.call(a,p);}
-function esc(s){const d=document.createElement("div");d.textContent=String(s??"")}
-function escH(s){const d=document.createElement("div");d.textContent=String(s??"");return d.innerHTML;}
-function fmtD(d){const dt=new Date(d);if(isNaN(dt))return"";return dt.getFullYear()+"."+String(dt.getMonth()+1).padStart(2,"0")+"."+String(dt.getDate()).padStart(2,"0")+" "+String(dt.getHours()).padStart(2,"0")+":"+String(dt.getMinutes()).padStart(2,"0");}
+const $=id=>document.getElementById(id);
+const same=(a,b)=>String(a||"").trim().toLowerCase()===String(b||"").trim().toLowerCase();
+function escH(s){return String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
+function fmtD(d){const dt=new Date(d);if(isNaN(dt))return"";const n=v=>String(v).padStart(2,"0");return `${dt.getFullYear()}.${n(dt.getMonth()+1)}.${n(dt.getDate())} ${n(dt.getHours())}:${n(dt.getMinutes())}`;}
 function fmtB(n){if(!n)return"";const u=["B","KB","MB","GB"];let i=0,v=n;while(v>=1024&&i<3){v/=1024;i++;}return v.toFixed(v>=10||!i?0:1)+u[i];}
-function isImg(f){return f&&f.type&&f.type.startsWith("image/");}
-function isImgUrl(url,name){const c=(name||url||"").toLowerCase();return/\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/.test(c)||c.startsWith("data:image/");}
+function isImgUrl(url,name){return/\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/.test((name||url||"").toLowerCase());}
+
+// 서버 오류와 연결 오류를 모두 같은 방식(예외)으로 다룹니다.
+async function call(action,params,fallback){
+  let r;
+  try{r=await window.GwakuriAuth.call(action,params);}
+  catch(e){throw new Error("연결에 실패했어요. 인터넷 연결을 확인하고 다시 시도해주세요.");}
+  if(!r||!r.success)throw new Error((r&&r.message)||fallback);
+  return r;
+}
+/** 처리하는 동안 버튼을 잠가 두 번 눌러도 한 번만 실행되게 합니다. */
+async function guard(button,task){
+  if(button.disabled)return;
+  button.disabled=true;
+  try{await task();}catch(e){alert(e.message);}finally{button.disabled=false;}
+}
 
 function renderUserbar(){
-  if(S.user){
-    const rl=S.role==="admin"?" · 관리자":S.role==="manager"?" · 매니저":S.role==="teacher"?" · 선생님":"";
-    userbar.innerHTML=`<div class="gb-who"><span><b>${escH(S.user)}</b>님${rl}</span><a class="btn-userbar" href="mypage.html">마이페이지</a></div>`;
-  }else{
-    userbar.innerHTML="";
-  }
+  const label={admin:" · 관리자",manager:" · 매니저",teacher:" · 선생님"}[S.role]||"";
+  userbar.innerHTML=`<div class="gb-who"><span><b>${escH(S.user)}</b>님${label}</span><a class="btn-userbar" href="mypage.html">마이페이지</a></div>`;
 }
-function render(){renderUserbar();if(S.view==="write")return rWrite();if(S.view==="detail")return rDetail();return rList();}
 
+// ── 화면 이동: 주소의 #을 바꿔서 뒤로가기(앱의 뒤로가기 버튼 포함)가 목록으로 돌아가게 합니다 ──
+let moves=0;
+function go(hash){history.pushState(null,"",hash||location.pathname);moves++;route();}
+function backToList(){if(moves>0){moves--;history.back();}else{history.replaceState(null,"",location.pathname);route();}}
+function route(){
+  const hash=location.hash;
+  if(hash.startsWith("#post="))return openPost(decodeURIComponent(hash.slice(6)));
+  if(hash==="#write")return rWrite();
+  if(hash==="#edit"&&S.post&&same(S.post.author,S.user))return rWrite(S.post);
+  S.post=null;
+  rList();loadPosts();
+}
+window.addEventListener("popstate",()=>{if(moves>0&&!location.hash)moves=0;route();});
 
-// List
+// ── 목록 ──
+function savePosts(){try{sessionStorage.setItem(CACHE_KEY,JSON.stringify({user:S.user,posts:S.posts}));}catch(e){}}
+function updateSummary(post){
+  if(!S.posts)return;
+  S.posts=S.posts.map(p=>p.id===post.id?Object.assign({},p,{title:post.title,likes:post.likes,views:post.views}):p);
+  savePosts();
+}
+function removePost(id){if(S.posts)S.posts=S.posts.filter(p=>p.id!==id);savePosts();}
+
 function rList(){
-  const canManage=S.role==="admin"||S.role==="manager";
-  const lh=S.posts.length?`<ul class="post-list">${S.posts.map(p=>`<li class="post-item" data-id="${escH(p.id)}"><p class="post-title">${escH(p.title)}${p.fileUrl?" 📎":""}</p><div class="post-meta"><span>${escH(p.author)}</span><span>${fmtD(p.createdAt)}</span><span>👍 ${p.likes}</span><span>👁 ${p.views}</span></div>${canManage?`<div class="post-item-tools"><button class="post-item-delete" type="button" data-delete-post="${escH(p.id)}">게시글 삭제</button></div>`:""}</li>`).join("")}</ul>`:`<div class="empty">아직 등록된 글이 없어요.<br>첫 글을 남겨보세요.</div>`;
-  app.innerHTML=`<div class="gb-toolbar">${canManage?'<span class="file-size-hint" style="margin-right:auto;align-self:center">관리 권한으로 게시글을 목록에서 관리할 수 있어요.</span>':""}<button class="btn-primary" id="gb-np">✏️ 글쓰기</button></div>${lh}`;
-  document.getElementById("gb-np").onclick=()=>{if(!S.user)return;S.selectedFile=null;S.view="write";render();};
-  app.querySelectorAll(".post-item").forEach(el=>el.onclick=()=>openPost(el.dataset.id));
-  app.querySelectorAll("[data-delete-post]").forEach(button=>button.onclick=async event=>{
+  let body;
+  if(!S.posts)body=S.listError?`<div class="empty">${escH(S.listError)}<br><button class="btn-ghost" id="gb-retry" type="button" style="margin-top:14px">다시 불러오기</button></div>`:`<div class="loading">불러오는 중...</div>`;
+  else if(!S.posts.length)body=`<div class="empty">아직 등록된 글이 없어요.<br>첫 글을 남겨보세요.</div>`;
+  else body=`<ul class="post-list">${S.posts.map(p=>`<li class="post-item" data-id="${escH(p.id)}" tabindex="0" role="link"><p class="post-title">${escH(p.title)}${p.fileUrl?" 📎":""}</p><div class="post-meta"><span>${escH(p.author)}</span><span>${fmtD(p.createdAt)}</span><span>👍 ${p.likes}</span><span>👁 ${p.views}</span></div>${canManage||same(p.author,S.user)?`<div class="post-item-tools"><button class="post-item-delete" type="button" data-delete-post="${escH(p.id)}">삭제</button></div>`:""}</li>`).join("")}</ul>`;
+  app.innerHTML=`<div class="gb-toolbar"><button class="btn-primary" id="gb-np" type="button">✏️ 글쓰기</button></div>${body}`;
+  $("gb-np").onclick=()=>go("#write");
+  if($("gb-retry"))$("gb-retry").onclick=()=>{S.listError="";rList();loadPosts();};
+  app.querySelectorAll(".post-item").forEach(el=>{
+    el.onclick=()=>go("#post="+encodeURIComponent(el.dataset.id));
+    el.onkeydown=e=>{if(e.key==="Enter"&&e.target===el)el.onclick();};
+  });
+  app.querySelectorAll("[data-delete-post]").forEach(button=>button.onclick=event=>{
     event.stopPropagation();
     if(!confirm("이 게시글을 삭제할까요?"))return;
-    button.disabled=true;
-    try{
-      const result=await call("adminDeletePost",{id:button.dataset.deletePost,actor:S.user});
-      if(!result.success)throw new Error(result.message||"게시글 삭제에 실패했어요.");
-      S.posts=S.posts.filter(post=>String(post.id)!==button.dataset.deletePost);
-      render();
-    }catch(error){alert(error.message||"게시글 삭제에 실패했어요.");button.disabled=false;}
+    guard(button,async()=>{
+      await call("deletePost",{id:button.dataset.deletePost},"게시글을 삭제하지 못했어요.");
+      removePost(button.dataset.deletePost);
+      if(!location.hash)rList();
+    });
   });
 }
+async function loadPosts(){
+  try{
+    S.posts=(await call("listPosts",{},"글 목록을 불러오지 못했어요.")).posts;
+    S.listError="";
+    savePosts();
+  }catch(e){S.listError=e.message;}
+  if(!location.hash)rList();
+}
 
-// Write
-function rWrite(){
-  if(S.muted){app.innerHTML=`<div class="write-box"><div class="empty">게시글 작성이 제한된 계정이에요.</div><div class="write-actions"><button class="btn-ghost" id="gb-cancel">목록으로</button></div></div>`;document.getElementById("gb-cancel").onclick=()=>{S.view="list";render();};return;}
-  app.innerHTML=`<div class="write-box"><input id="gb-ti" type="text" placeholder="제목"/><textarea id="gb-co" placeholder="내용을 입력하세요"></textarea><div class="file-row" id="gb-fr"></div><div class="write-actions"><button class="btn-ghost" id="gb-cancel">취소</button><button class="btn-primary" id="gb-sub">등록</button></div><div class="msg" id="gb-wm"></div></div>`;
-  renderFP();
-  document.getElementById("gb-cancel").onclick=()=>{S.selectedFile=null;S.view="list";render();};
-  document.getElementById("gb-sub").onclick=async()=>{
-    const ti=document.getElementById("gb-ti").value.trim(),co=document.getElementById("gb-co").value.trim(),m=document.getElementById("gb-wm");
-    if(!ti||!co){m.textContent="제목과 내용을 모두 입력해주세요.";m.className="msg err";return;}
-    let fu="",fn="";
-    if(S.selectedFile){const f=S.selectedFile.file;
-      if(f.size>MAX_FILE_SIZE){m.textContent=`${fmtB(MAX_FILE_SIZE)} 초과 파일은 올릴 수 없어요.`;m.className="msg err";return;}
-      try{m.textContent="업로드 중...";m.className="msg";const up=await uploadCloudinary(f,p=>{m.textContent=`업로드 중... ${p}%`;});fu=up.fileUrl;fn=up.fileName;}
-      catch(e){m.textContent="파일 업로드 실패: "+(e&&e.message?e.message:"오류");m.className="msg err";return;}
-    }
-    m.textContent="등록 중...";m.className="msg";
-    try{const pa={title:ti,content:co,author:S.user};if(fu){pa.fileUrlDirect=fu;pa.fileNameDirect=fn;}
-      const r=await call("createPostDirect",pa);
-      if(r.success){S.selectedFile=null;S.view="list";S.posts.unshift(r.post);render();}else{m.textContent=r.message;m.className="msg err";}}
-    catch(e){m.textContent="등록에 실패했습니다.";m.className="msg err";}
+// ── 글쓰기·수정 ──
+function rWrite(editing){
+  if(S.muted){app.innerHTML=`<div class="write-box"><div class="empty">게시글 작성이 제한된 계정이에요.</div><div class="write-actions"><button class="btn-ghost" id="gb-cancel" type="button">목록으로</button></div></div>`;$("gb-cancel").onclick=backToList;return;}
+  const start=editing||S.draft;
+  app.innerHTML=`<div class="write-box"><input id="gb-ti" type="text" maxlength="120" placeholder="제목" aria-label="제목"/><textarea id="gb-co" maxlength="12000" placeholder="내용을 입력하세요" aria-label="내용"></textarea>${editing?"":'<div class="file-row" id="gb-fr"></div>'}<div class="write-actions"><button class="btn-ghost" id="gb-cancel" type="button">취소</button><button class="btn-primary" id="gb-sub" type="button">${editing?"수정 완료":"등록"}</button></div><div class="msg" id="gb-wm" role="status"></div></div>`;
+  const title=$("gb-ti"),content=$("gb-co"),submit=$("gb-sub"),cancel=$("gb-cancel"),message=$("gb-wm");
+  title.value=start.title;content.value=start.content;
+  const say=(text,error)=>{message.textContent=text;message.className="msg"+(error?" err":"");};
+  // 쓰던 글은 다른 화면에 다녀와도 남아 있습니다.
+  if(!editing){renderFP();title.oninput=content.oninput=()=>{S.draft={title:title.value,content:content.value};};}
+  cancel.onclick=()=>{if(!editing){S.selectedFile=null;S.draft={title:"",content:""};}backToList();};
+  submit.onclick=async()=>{
+    const values={title:title.value.trim(),content:content.value.trim()};
+    if(!values.title||!values.content)return say("제목과 내용을 모두 입력해주세요.",true);
+    submit.disabled=cancel.disabled=true;
+    try{
+      if(editing){
+        say("수정하는 중...");
+        const r=await call("updatePost",Object.assign({id:editing.id},values),"글을 수정하지 못했어요.");
+        S.post=r.post;updateSummary(r.post);
+        return backToList(); // 글 화면으로 돌아갑니다.
+      }
+      if(S.selectedFile){
+        const up=await uploadCloudinary(S.selectedFile.file,p=>say(`파일 올리는 중... ${p}%`));
+        values.fileUrlDirect=up.fileUrl;values.fileNameDirect=up.fileName;
+      }
+      say("등록하는 중...");
+      const r=await call("createPostDirect",values,"글을 등록하지 못했어요.");
+      S.selectedFile=null;S.draft={title:"",content:""};
+      if(S.posts){S.posts.unshift(r.post);savePosts();}
+      backToList();
+    }catch(e){say(e.message,true);submit.disabled=cancel.disabled=false;}
   };
 }
 function renderFP(){
-  const row=document.getElementById("gb-fr");if(!row)return;
-  if(!S.selectedFile){
-    row.innerHTML=`<button class="file-picker-btn" id="gb-pf" type="button">📎 사진 또는 파일 첨부</button><input type="file" id="gb-fi" style="display:none"/><div class="file-size-hint">${fmtB(MAX_FILE_SIZE)} 이하 파일만 업로드할 수 있어요.</div>`;
-    document.getElementById("gb-pf").onclick=()=>document.getElementById("gb-fi").click();
-    document.getElementById("gb-fi").onchange=e=>{const f=e.target.files[0];if(!f)return;const img=isImg(f);S.selectedFile={file:f,previewUrl:img?URL.createObjectURL(f):null,isImage:img};renderFP();};
-  }else{
-    const f=S.selectedFile;
-    row.innerHTML=`<div class="file-preview">${f.isImage?`<img src="${f.previewUrl}" alt="미리보기"/>`:`<span>📄</span>`}<span>${escH(f.file.name)} (${fmtB(f.file.size)})</span><button class="file-remove" id="gb-rm" type="button">제거</button></div>`;
-    document.getElementById("gb-rm").onclick=()=>{S.selectedFile=null;renderFP();};
+  const row=$("gb-fr");if(!row)return;
+  const f=S.selectedFile;
+  if(!f){
+    row.innerHTML=`<button class="file-picker-btn" id="gb-pf" type="button">📎 사진 또는 파일 첨부</button><input type="file" id="gb-fi" style="display:none"/><div class="file-size-hint" id="gb-fh">${fmtB(MAX_FILE_SIZE)} 이하 파일만 업로드할 수 있어요.</div>`;
+    $("gb-pf").onclick=()=>$("gb-fi").click();
+    $("gb-fi").onchange=e=>{
+      const file=e.target.files[0];if(!file)return;
+      if(file.size>MAX_FILE_SIZE){$("gb-fh").textContent=`${fmtB(file.size)} 파일이에요. ${fmtB(MAX_FILE_SIZE)} 이하 파일만 올릴 수 있어요.`;$("gb-fh").style.color="#c23b3b";e.target.value="";return;}
+      S.selectedFile={file,previewUrl:file.type.startsWith("image/")?URL.createObjectURL(file):""};renderFP();
+    };
+    return;
   }
+  row.innerHTML=`<div class="file-preview">${f.previewUrl?`<img src="${f.previewUrl}" alt="미리보기"/>`:`<span>📄</span>`}<span>${escH(f.file.name)} (${fmtB(f.file.size)})</span><button class="file-remove" id="gb-rm" type="button">제거</button></div>`;
+  $("gb-rm").onclick=()=>{if(f.previewUrl)URL.revokeObjectURL(f.previewUrl);S.selectedFile=null;renderFP();};
 }
-async function uploadCloudinary(file,onP){
-  // 서명 업로드: 로그인 토큰이 있어야 서버가 업로드 서명을 내려줘요 (토큰 없으면 업로드 불가)
-  const sig=await window.GwakuriAuth.call("getUploadSignature",{purpose:"board"});
-  if(!sig||!sig.success)throw new Error((sig&&sig.message)||"업로드 권한을 확인하지 못했어요. 다시 로그인해주세요.");
-  return new Promise((res,rej)=>{
-    const fd=new FormData();
-    fd.append("file",file);
-    fd.append("api_key",sig.apiKey);
-    fd.append("timestamp",sig.timestamp);
-    fd.append("folder",sig.folder);
-    fd.append("public_id",sig.publicId);
-    fd.append("overwrite",String(sig.overwrite));
-    fd.append("signature",sig.signature);
+async function uploadCloudinary(file,onProgress){
+  // 서명 업로드: 로그인한 회원에게만 서버가 업로드 서명을 내려줍니다.
+  const sig=await call("getUploadSignature",{purpose:"board",fileName:file.name},"업로드 권한을 확인하지 못했어요.");
+  return new Promise((resolve,reject)=>{
+    const data=new FormData();
+    data.append("file",file);data.append("api_key",sig.apiKey);data.append("timestamp",sig.timestamp);
+    data.append("folder",sig.folder);data.append("public_id",sig.publicId);
+    data.append("overwrite",String(sig.overwrite));data.append("signature",sig.signature);
     const x=new XMLHttpRequest();
     x.open("POST",`https://api.cloudinary.com/v1_1/${sig.cloud}/auto/upload`,true);
-    x.upload.onprogress=e=>{if(e.lengthComputable&&onP)onP(Math.round(e.loaded/e.total*100));};
+    x.timeout=120000;
+    x.upload.onprogress=e=>{if(e.lengthComputable)onProgress(Math.round(e.loaded/e.total*100));};
     x.onload=()=>{
-      if(x.status>=200&&x.status<300){
-        try{const j=JSON.parse(x.responseText);res({fileUrl:j.secure_url,fileName:file.name});}
-        catch(e){rej(new Error("응답 처리 실패"));}
-      }else{
-        let msg="업로드 실패 ("+x.status+")";
-        try{const j=JSON.parse(x.responseText);if(j&&j.error&&j.error.message)msg=j.error.message;}catch(e){}
-        rej(new Error(msg));
-      }
+      let result={};try{result=JSON.parse(x.responseText);}catch(e){}
+      if(x.status>=200&&x.status<300&&result.secure_url)resolve({fileUrl:result.secure_url,fileName:file.name});
+      else reject(new Error("파일을 올리지 못했어요: "+((result.error&&result.error.message)||x.status)));
     };
-    x.onerror=()=>rej(new Error("네트워크 오류"));
-    x.send(fd);
+    x.onerror=()=>reject(new Error("파일을 올리는 중 연결이 끊겼어요."));
+    x.ontimeout=()=>reject(new Error("파일 업로드 시간이 초과됐어요."));
+    x.send(data);
   });
 }
 
-// Detail
+// ── 글 보기 ──
+let openRequest=0;
+async function openPost(id){
+  const request=++openRequest;
+  if(S.post&&S.post.id===id&&S.comments){rDetail();return;} // 수정하고 돌아온 경우
+  const summary=(S.posts||[]).find(p=>p.id===id);
+  S.post=null;S.comments=null;
+  app.innerHTML=`<button class="btn-ghost" id="gb-back" type="button" style="margin-bottom:14px">← 목록으로</button><div class="detail-box">${summary?`<p class="detail-title">${escH(summary.title)}</p>`:""}<div class="loading">불러오는 중...</div></div>`;
+  $("gb-back").onclick=backToList;
+  const current=()=>request===openRequest&&location.hash==="#post="+encodeURIComponent(id);
+  try{
+    const r=await call("getPost",{id},"글을 불러오지 못했어요.");
+    if(!current())return;
+    S.post=r.post;S.comments=r.comments||[];
+    updateSummary(r.post);
+    rDetail();
+  }catch(e){
+    if(!current())return;
+    app.innerHTML=`<div class="empty">${escH(e.message)}<br><button class="btn-ghost" id="gb-back" type="button" style="margin-top:14px">목록으로</button> <button class="btn-primary" id="gb-again" type="button" style="margin-top:14px">다시 시도</button></div>`;
+    $("gb-back").onclick=backToList;$("gb-again").onclick=()=>openPost(id);
+  }
+}
 function rDetail(){
-  const p=S.currentPost;
-  const att=p.fileUrl?(isImgUrl(p.fileUrl,p.fileName)?`<div class="detail-attachment"><img src="${escH(p.fileUrl)}" alt="첨부"/></div>`:`<div class="detail-attachment"><a class="file-link" href="${escH(p.fileUrl)}" target="_blank" rel="noopener">📎 ${escH(p.fileName||"첨부파일")} 열기</a></div>`):"";
-  app.innerHTML=`<button class="btn-ghost" id="gb-back" style="margin-bottom:14px">← 목록으로</button><div class="detail-box"><p class="detail-title">${escH(p.title)}</p><div class="post-meta"><span>${escH(p.author)}</span><span>${fmtD(p.createdAt)}</span><span>👁 ${p.views}</span></div>${att}<div class="detail-content">${escH(p.content)}</div><div class="detail-actions"><button class="btn-ghost" id="gb-back2">목록으로</button><div style="display:flex;gap:8px"><button class="like-btn" id="gb-like">👍 좋아요 ${p.likes}</button></div></div><div class="comments-section"><p class="comments-title">댓글</p><div id="gb-cl"><div class="loading">불러오는 중...</div></div>${S.user?(S.muted?`<div class="comment-empty">작성 제한 계정입니다.</div>`:`<div class="comment-form"><textarea id="gb-ci" placeholder="댓글을 입력하세요"></textarea><button class="btn-primary" id="gb-cs">등록</button></div>`):`<div class="comment-empty">댓글을 작성하려면 로그인해주세요.</div>`}</div></div>`;
-  const bk=()=>{S.view="list";render();};
-  document.getElementById("gb-back").onclick=bk;document.getElementById("gb-back2").onclick=bk;
-  document.getElementById("gb-like").onclick=async()=>{if(!S.user)return;const r=await call("likePost",{id:p.id});if(r.success){p.likes=r.likes;rDetail();}};
-  const cs=document.getElementById("gb-cs");if(cs)cs.onclick=async()=>{const ci=document.getElementById("gb-ci");const c=ci.value.trim();if(!c)return;cs.disabled=true;try{const r=await call("addComment",{postId:p.id,author:S.user,content:c});if(r.success){ci.value="";await loadCmts(p.id);}else alert(r.message||"댓글 등록 실패");}finally{cs.disabled=false;}};
-  loadCmts(p.id);
+  const p=S.post,mine=same(p.author,S.user);
+  const attachment=!p.fileUrl?"":isImgUrl(p.fileUrl,p.fileName)
+    ?`<div class="detail-attachment"><a href="${escH(p.fileUrl)}" target="_blank" rel="noopener"><img src="${escH(p.fileUrl)}" alt="${escH(p.fileName||"첨부 사진")}"/></a></div>`
+    :`<div class="detail-attachment"><a class="file-link" href="${escH(p.fileUrl)}" target="_blank" rel="noopener">📎 ${escH(p.fileName||"첨부파일")} 열기</a></div>`;
+  app.innerHTML=`<button class="btn-ghost" id="gb-back" type="button" style="margin-bottom:14px">← 목록으로</button><div class="detail-box"><p class="detail-title">${escH(p.title)}</p><div class="post-meta"><span>${escH(p.author)}</span><span>${fmtD(p.createdAt)}${p.updatedAt?" (수정됨)":""}</span><span>👁 ${p.views}</span></div>${attachment}<div class="detail-content">${escH(p.content)}</div><div class="detail-actions"><button class="like-btn" id="gb-like" type="button">👍 좋아요 <span id="gb-likes">${p.likes}</span></button><div style="display:flex;gap:8px">${mine&&!S.muted?`<button class="btn-ghost" id="gb-edit" type="button">수정</button>`:""}${mine||canManage?`<button class="btn-ghost danger-btn" id="gb-del" type="button">삭제</button>`:""}</div></div><div class="comments-section"><p class="comments-title" id="gb-ct"></p><div id="gb-cl"></div>${S.muted?`<div class="comment-empty">댓글 작성이 제한된 계정이에요.</div>`:`<div class="comment-form"><textarea id="gb-ci" maxlength="2000" placeholder="댓글을 입력하세요" aria-label="댓글"></textarea><button class="btn-primary" id="gb-cs" type="button">등록</button></div>`}</div></div>`;
+  $("gb-back").onclick=backToList;
+  $("gb-like").onclick=e=>guard(e.currentTarget,async()=>{
+    const r=await call("likePost",{id:p.id},"좋아요를 남기지 못했어요.");
+    p.likes=r.likes;updateSummary(p);
+    if($("gb-likes"))$("gb-likes").textContent=r.likes; // 쓰던 댓글이 지워지지 않게 숫자만 바꿉니다.
+  });
+  if($("gb-edit"))$("gb-edit").onclick=()=>go("#edit");
+  if($("gb-del"))$("gb-del").onclick=e=>{
+    if(!confirm("이 게시글을 삭제할까요?"))return;
+    guard(e.currentTarget,async()=>{await call("deletePost",{id:p.id},"게시글을 삭제하지 못했어요.");removePost(p.id);backToList();});
+  };
+  if($("gb-cs"))$("gb-cs").onclick=e=>{
+    const input=$("gb-ci"),content=input.value.trim();if(!content)return;
+    guard(e.currentTarget,async()=>{
+      const r=await call("addComment",{postId:p.id,content},"댓글을 등록하지 못했어요.");
+      input.value="";
+      if(S.post===p){S.comments.push(r.comment);renderCmts();}
+    });
+  };
+  renderCmts();
 }
 function renderCmts(){
-  const b=document.getElementById("gb-cl");if(!b)return;
-  if(!S.comments.length){b.innerHTML=`<div class="comment-empty">아직 댓글이 없어요.</div>`;return;}
-  const cm=S.role==="admin"||S.role==="manager";
-  b.innerHTML=S.comments.map(c=>`<div class="comment-item"><div class="comment-meta"><span><b>${escH(c.author)}</b> · ${fmtD(c.createdAt)}</span>${(S.user===c.author||cm)?`<button class="comment-delete" data-id="${c.id}">삭제</button>`:""}</div><div class="comment-content">${escH(c.content)}</div></div>`).join("");
-  b.querySelectorAll(".comment-delete").forEach(btn=>btn.onclick=async()=>{const r=await call("deleteComment",{id:btn.dataset.id,author:S.user});if(r.success)await loadCmts(S.currentPost.id);});
+  const box=$("gb-cl");if(!box)return;
+  $("gb-ct").textContent=`댓글 ${S.comments.length}`;
+  box.innerHTML=S.comments.length?S.comments.map(c=>`<div class="comment-item"><div class="comment-meta"><span><b>${escH(c.author)}</b> · ${fmtD(c.createdAt)}</span>${same(S.user,c.author)||canManage?`<button class="comment-delete" type="button" data-id="${escH(c.id)}">삭제</button>`:""}</div><div class="comment-content">${escH(c.content)}</div></div>`).join(""):`<div class="comment-empty">아직 댓글이 없어요.</div>`;
+  box.querySelectorAll(".comment-delete").forEach(button=>button.onclick=()=>{
+    if(!confirm("이 댓글을 삭제할까요?"))return;
+    guard(button,async()=>{
+      await call("deleteComment",{id:button.dataset.id},"댓글을 삭제하지 못했어요.");
+      S.comments=S.comments.filter(c=>c.id!==button.dataset.id);renderCmts();
+    });
+  });
 }
-async function loadCmts(pid){try{const r=await call("listComments",{postId:pid});S.comments=r.success?r.comments:[];}catch{S.comments=[];}renderCmts();}
-async function openPost(id){app.innerHTML=`<div class="loading">불러오는 중...</div>`;const r=await call("getPost",{id});if(r.success){S.currentPost=r.post;S.view="detail";render();}else{S.view="list";render();}}
-async function loadPosts(){app.innerHTML=`<div class="loading">불러오는 중...</div>`;try{const r=await call("listPosts",{});S.posts=r.success?r.posts:[];}catch{S.posts=[];}render();}
 
-// 알림(새 글/댓글)을 탭해서 들어온 경우: #post=<id> 해시가 있으면
-// 목록을 먼저 불러온 뒤 해당 글을 바로 열기 (순서 보장을 위해 체이닝)
-if (location.hash.startsWith('#post=')) {
-  const _pid = location.hash.slice('#post='.length);
-  loadPosts().then(() => openPost(_pid));
-} else {
-  loadPosts();
-}
+// 방금 전에 본 목록을 먼저 보여 주고, 최신 목록은 뒤에서 불러옵니다.
+try{const saved=JSON.parse(sessionStorage.getItem(CACHE_KEY));if(saved&&saved.user===S.user)S.posts=saved.posts;}catch(e){}
+renderUserbar();
+route();
 })();
 </script>
 </body>

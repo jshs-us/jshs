@@ -33,16 +33,28 @@
 .school-note{margin-top:-18px;margin-bottom:24px;color:var(--muted);font-size:13px;}
 .school-dm-panel{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:20px;margin-bottom:30px;}
 .school-dm-layout{display:grid;grid-template-columns:minmax(210px,.7fr) minmax(0,1.3fr);gap:18px;}
+.school-dm-panel,.school-conversation{scroll-margin-top:calc(70px + env(safe-area-inset-top));}
+.school-dm-live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-left:auto;margin-right:10px;}
+.school-dm-live::before{content:"";width:8px;height:8px;border-radius:50%;background:#c4c9d6;}
+.school-dm-live.on::before{background:#1f8a5c;}
 .school-dm-threads{display:grid;align-content:start;gap:6px;max-height:440px;overflow-y:auto;}
 .school-thread{width:100%;text-align:left;border:1px solid transparent;border-radius:9px;padding:10px;background:#f7f8fc;color:var(--ink);font:inherit;cursor:pointer;}
 .school-thread.active,.school-thread:hover{border-color:var(--navy);background:#fff;}
-.school-thread-name{display:flex;justify-content:space-between;font-size:14px;font-weight:750;}
+.school-thread-name{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:14px;font-weight:750;}
+.school-thread-time{flex:none;color:var(--muted);font-size:11px;font-weight:500;}
+.school-thread.unread .school-thread-name>span:first-child::after{content:"";display:inline-block;width:8px;height:8px;margin-left:6px;border-radius:50%;background:#c23b3b;}
+.school-thread.unread .school-thread-preview{color:var(--ink);font-weight:700;}
 .school-thread-preview{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;}
 .school-conversation{min-height:320px;border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;}
 .school-conversation-title{font-weight:800;color:var(--navy2);margin-bottom:10px;}
-.school-messages{display:flex;flex-direction:column;gap:8px;overflow-y:auto;max-height:320px;padding:2px 4px 12px;}
+.school-messages{display:flex;flex-direction:column;gap:8px;overflow-y:auto;overscroll-behavior:contain;max-height:380px;padding:2px 4px 12px;}
+.school-messages-older{align-self:center;border:1px solid var(--line);border-radius:20px;background:#fff;color:var(--muted);font:inherit;font-size:12px;padding:5px 14px;cursor:pointer;}
 .school-message{max-width:85%;align-self:flex-start;border-radius:12px;background:#eef1f8;padding:9px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;}
 .school-message.mine{align-self:flex-end;background:#fff8a8;}
+.school-message.sending{opacity:.65;}
+.school-message.failed{background:#fde3e3;}
+.school-message-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:6px;}
+.school-message-actions button{border:1px solid #f0c8c8;border-radius:7px;background:#fff;color:#b3432b;font:inherit;font-size:12px;padding:4px 9px;cursor:pointer;}
 .school-message-time{display:block;color:var(--muted);font-size:10px;margin-top:4px;text-align:right;}
 .school-message-attachment{display:block;margin:0 0 6px;}
 .school-message-attachment img{display:block;max-width:min(100%,360px);max-height:300px;border-radius:8px;}
@@ -81,6 +93,7 @@
   <section class="school-dm-panel" aria-labelledby="school-dm-title">
     <div class="school-class-head">
       <h2 class="school-class-title" id="school-dm-title">💬 DM</h2>
+      <span class="school-dm-live" id="school-dm-live" role="status">연결 중</span>
       <button class="school-dm-refresh" id="school-dm-refresh" type="button">대화 새로고침</button>
     </div>
     <div class="school-dm-layout">
@@ -88,7 +101,7 @@
         <h3 class="school-class-title" style="font-size:14px;margin-bottom:8px">대화 목록</h3>
         <div id="school-dm-threads" class="school-dm-threads"><p class="school-loading">불러오는 중...</p></div>
       </div>
-      <div id="school-dm-conversation" class="school-conversation" aria-live="polite">
+      <div id="school-dm-conversation" class="school-conversation">
         <p class="school-empty">학생 목록에서 대화할 학생을 선택하세요.</p>
       </div>
     </div>
@@ -99,6 +112,8 @@
 <script src="config.js"></script>
 <script src="native-bridge.js"></script>
 <script src="common.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="dm.js"></script>
 <script>
 (function(){
   const roster = document.getElementById('school-roster');
@@ -106,10 +121,9 @@
   const dmConversation = document.getElementById('school-dm-conversation');
   const adminNote = document.getElementById('school-admin-note');
   const session = window.GwakuriAuth.getSession();
+  if(!session) return; // 로그인 화면은 common.js가 보여 줍니다.
   const isAdmin = session && session.role === 'admin';
   const maxDmFileSize = 50 * 1024 * 1024;
-  let activePeer = '';
-  let selectedDmFile = null;
   let manageUsers = {};
 
   const escapeHtml = value => {
@@ -144,7 +158,7 @@
   }
 
   function uploadDmFile(file, onProgress){
-    return window.GwakuriAuth.call('getUploadSignature', { purpose: 'dm' }).then(signature=>{
+    return window.GwakuriAuth.call('getUploadSignature', { purpose: 'dm', fileName: file.name }).then(signature=>{
       if(!signature || !signature.success) throw new Error(signature && signature.message || '업로드 권한을 확인하지 못했어요.');
       return new Promise((resolve, reject)=>{
         const data = new FormData();
@@ -278,7 +292,7 @@
       roster.className = '';
       roster.innerHTML = html;
       roster.querySelectorAll('[data-dm-peer]').forEach(button=>{
-        button.addEventListener('click', ()=>openConversation(button.dataset.dmPeer));
+        button.addEventListener('click', ()=>{ if(dm) openConversation(button.dataset.dmPeer); });
       });
       wireStudentManagement();
     }catch(error){
@@ -303,6 +317,7 @@
           targetUsername: button.dataset.userMute, muted: String(button.dataset.muted === '0')
         });
         if(!result.success) alert(result.message || '작성 권한 변경에 실패했어요.');
+        else if(result.warning) alert(result.warning);
         await loadRoster();
       });
     });
@@ -323,125 +338,378 @@
     });
   }
 
-  function renderThreads(threads){
+  // ── DM ────────────────────────────────────────────────────────────
+  const dm = window.GwakuriDM;
+  const dmPanel = document.querySelector('.school-dm-panel');
+  const dmTitle = document.getElementById('school-dm-title');
+  const dmLive = document.getElementById('school-dm-live');
+  const keyOf = username => String(username || '').trim().toLowerCase();
+  const timeOf = value => new Date(value).getTime() || 0;
+
+  let threads = null;            // 대화 목록 (불러오기 전에는 null)
+  let active = '';               // 열려 있는 대화 상대의 key
+  let threadsRequest = 0;
+  const rooms = new Map();       // key → { peer, messages, hasMore, loaded, draft, file, queue }
+  const elements = new Map();    // 메시지 id → { node, state }
+
+  function roomFor(peer){
+    const key = keyOf(peer);
+    if(!rooms.has(key)){
+      rooms.set(key, { peer, messages: [], hasMore: false, loaded: false, draft: '', file: null, queue: Promise.resolve() });
+    }
+    return rooms.get(key);
+  }
+
+  function newMessageId(){
+    if(window.crypto.randomUUID) return window.crypto.randomUUID();
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = bytes[6] & 0x0f | 0x40;
+    bytes[8] = bytes[8] & 0x3f | 0x80;
+    const hex = Array.from(bytes, byte=>byte.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+  }
+
+  // 안 읽은 표시는 이 기기에만 저장합니다. 상대방이나 서버에는 읽음 여부를 알리지 않습니다.
+  const seenKey = 'gwakuriDmSeen:' + keyOf(session.username);
+  let seen = null;
+  try{ seen = JSON.parse(localStorage.getItem(seenKey)); }catch(error){}
+
+  function saveSeen(){
+    try{ localStorage.setItem(seenKey, JSON.stringify(seen)); }catch(error){}
+  }
+  function markSeen(key, at){
+    if(!seen || !at || timeOf(at) <= timeOf(seen.peers[key])) return;
+    seen.peers[key] = at;
+    saveSeen();
+  }
+  function isUnread(thread){
+    const key = keyOf(thread.peer);
+    if(thread.lastFromMe || !seen) return false;
+    return timeOf(thread.lastAt) > Math.max(timeOf(seen.peers[key]), timeOf(seen.since));
+  }
+
+  function renderThreads(){
+    if(!threads) return;
+    const unread = threads.filter(isUnread).length;
+    dmTitle.textContent = unread ? `💬 DM (${unread})` : '💬 DM';
     if(!threads.length){
       dmThreads.innerHTML = '<p class="school-empty">아직 대화가 없어요. 학생을 눌러 첫 DM을 보내보세요.</p>';
       return;
     }
-    dmThreads.innerHTML = threads.map(thread=>`<button class="school-thread${sameUser(thread.peerUsername, activePeer) ? ' active' : ''}" type="button" data-thread-peer="${escapeAttribute(thread.peerUsername)}">
-      <span class="school-thread-name">${escapeHtml(thread.peerUsername)}</span>
-      <span class="school-thread-preview">${escapeHtml(thread.lastMessage)}</span>
+    dmThreads.innerHTML = threads.map(thread=>`<button class="school-thread${keyOf(thread.peer) === active ? ' active' : ''}${isUnread(thread) ? ' unread' : ''}" type="button" data-thread-peer="${escapeAttribute(thread.peer)}">
+      <span class="school-thread-name"><span>${escapeHtml(thread.peer)}</span><span class="school-thread-time">${escapeHtml(formatDate(thread.lastAt))}</span></span>
+      <span class="school-thread-preview">${escapeHtml(thread.preview)}</span>
     </button>`).join('');
-    dmThreads.querySelectorAll('[data-thread-peer]').forEach(button=>{
-      button.addEventListener('click', ()=>openConversation(button.dataset.threadPeer));
+  }
+
+  function touchThread(peer, message){
+    if(!threads) return;
+    const key = keyOf(peer);
+    const existing = threads.find(thread=>keyOf(thread.peer) === key);
+    if(existing && timeOf(existing.lastAt) > timeOf(message.createdAt)) return;
+    threads = threads.filter(thread=>thread !== existing);
+    threads.unshift({
+      peer, image: existing ? existing.image : '',
+      preview: message.content || '📎 ' + message.fileName,
+      lastAt: message.createdAt, lastFromMe: message.fromMe
     });
   }
 
-  async function loadThreads(){
-    dmThreads.innerHTML = '<p class="school-loading">대화 목록을 불러오는 중...</p>';
+  async function loadThreads(quiet){
+    const request = ++threadsRequest;
     try{
-      const result = await window.GwakuriAuth.call('listDmThreads', {});
-      if(!result || !result.success) throw new Error(result && result.message || '대화 목록을 불러오지 못했어요.');
-      renderThreads(result.threads || []);
+      const result = await dm.threads();
+      if(request !== threadsRequest) return;
+      threads = result;
+      if(!seen || !seen.peers){
+        // 이 기기에서 처음 여는 경우, 지금까지 온 메시지는 읽은 것으로 봅니다.
+        seen = { since: result.length ? result[0].lastAt : new Date(0).toISOString(), peers: {} };
+        saveSeen();
+      }
+      const room = rooms.get(active);
+      if(room && room.loaded && !document.hidden) markSeenLatest(room);
+      renderThreads();
     }catch(error){
-      dmThreads.textContent = error.message || '대화 목록을 불러오지 못했어요.';
+      if(request === threadsRequest && !(quiet && threads)) dmThreads.innerHTML = `<p class="school-empty">${escapeHtml(error.message)}</p>`;
     }
   }
 
-  function renderConversation(peerUsername, messages){
-    const messageMarkup = messages.length ? messages.map(message=>`<div class="school-message${message.fromMe ? ' mine' : ''}">
-      ${attachmentMarkup(message)}${escapeHtml(message.content)}<span class="school-message-time">${escapeHtml(formatDate(message.createdAt))}</span>
-    </div>`).join('') : '<p class="school-empty">첫 메시지를 보내 대화를 시작해보세요.</p>';
-    dmConversation.innerHTML = `<h3 class="school-conversation-title">${escapeHtml(peerUsername)}님과의 DM</h3>
-      <div class="school-messages" id="school-messages">${messageMarkup}</div>
+  function markSeenLatest(room){
+    const received = room.messages.filter(message=>!message.fromMe);
+    if(received.length) markSeen(keyOf(room.peer), received[received.length - 1].createdAt);
+  }
+
+  /** 메시지를 id 기준으로 합칩니다. 보내는 중이거나 실패한 메시지는 항상 맨 아래에 둡니다. */
+  function mergeMessages(room, incoming){
+    const byId = new Map(room.messages.map(message=>[message.id, message]));
+    incoming.forEach(message=>byId.set(message.id, message));
+    room.messages = Array.from(byId.values()).sort((a, b)=>
+      (a.state ? 1 : 0) - (b.state ? 1 : 0) || timeOf(a.createdAt) - timeOf(b.createdAt));
+  }
+
+  function messageNode(message){
+    const node = document.createElement('div');
+    node.className = `school-message${message.fromMe ? ' mine' : ''}${message.state ? ' ' + message.state : ''}`;
+    const status = message.state === 'failed' ? message.error
+      : message.state === 'sending' ? message.progress || '보내는 중...' : formatDate(message.createdAt);
+    const pendingFile = message.file && !message.fileUrl ? `<div class="school-message-attachment">📎 ${escapeHtml(message.file.name)}</div>` : '';
+    node.innerHTML = `${attachmentMarkup(message)}${pendingFile}${escapeHtml(message.content)}<span class="school-message-time">${escapeHtml(status)}</span>${
+      message.state === 'failed' ? `<div class="school-message-actions">
+        <button type="button" data-retry="${message.id}">다시 보내기</button>
+        <button type="button" data-discard="${message.id}">삭제</button></div>` : ''}`;
+    return node;
+  }
+
+  /** 바뀐 메시지만 다시 그려서 스크롤과 입력 중인 글이 흔들리지 않게 합니다. */
+  function renderMessages(forceBottom){
+    const list = document.getElementById('school-messages');
+    const room = rooms.get(active);
+    if(!list || !room) return;
+    const atBottom = forceBottom || list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    const distanceFromBottom = list.scrollHeight - list.scrollTop;
+    const older = document.createElement('button');
+    older.type = 'button';
+    older.className = 'school-messages-older';
+    older.dataset.older = '1';
+    older.textContent = '이전 메시지 더 보기';
+
+    const wanted = room.hasMore ? [older] : [];
+    room.messages.forEach(message=>{
+      const state = [message.state, message.progress, message.error, message.createdAt, message.fileUrl].join('|');
+      let entry = elements.get(message.id);
+      if(!entry || entry.state !== state){
+        entry = { node: messageNode(message), state };
+        elements.set(message.id, entry);
+      }
+      wanted.push(entry.node);
+    });
+    if(!room.messages.length){
+      const empty = document.createElement('p');
+      empty.className = room.loaded ? 'school-empty' : 'school-loading';
+      empty.textContent = room.loaded ? '첫 메시지를 보내 대화를 시작해보세요.' : '대화를 불러오는 중...';
+      wanted.push(empty);
+    }
+    Array.from(list.children).forEach(child=>{ if(!wanted.includes(child)) child.remove(); });
+    wanted.forEach((node, index)=>{
+      if(list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
+    });
+    list.scrollTop = atBottom ? list.scrollHeight : list.scrollHeight - distanceFromBottom;
+  }
+
+  function showStatus(text){
+    const status = document.getElementById('school-dm-status');
+    if(status) status.textContent = text || '';
+  }
+
+  /** 최신 메시지를 읽어 열려 있는 대화에 합칩니다. */
+  async function refreshRoom(room, forceBottom){
+    const key = keyOf(room.peer);
+    try{
+      const result = await dm.history(room.peer);
+      room.peer = result.peer;
+      // 오래 끊겨 있어 그 사이가 한 페이지를 넘으면, 중간이 빈 채로 이어 붙이지 않고 새로 시작합니다.
+      const known = new Set(room.messages.map(message=>message.id));
+      const connected = !result.hasMore || result.messages.some(message=>known.has(message.id));
+      if(!connected && room.loaded){
+        const newest = timeOf(result.messages[result.messages.length - 1].createdAt);
+        room.messages = room.messages.filter(message=>message.state || timeOf(message.createdAt) > newest);
+      }
+      if(!room.loaded || !connected || !result.hasMore) room.hasMore = result.hasMore;
+      mergeMessages(room, result.messages);
+      room.loaded = true;
+      if(key !== active) return;
+      if(!document.hidden) markSeenLatest(room);
+      renderMessages(forceBottom);
+      renderThreads();
+      showStatus('');
+    }catch(error){
+      if(key !== active) return;
+      showStatus(error.message);
+      if(!room.loaded) document.getElementById('school-messages').innerHTML = '';
+    }
+  }
+
+  function openConversation(peer){
+    const room = roomFor(peer);
+    active = keyOf(peer);
+    elements.clear();
+    dmConversation.innerHTML = `<h3 class="school-conversation-title">${escapeHtml(room.peer)}님과의 DM</h3>
+      <div class="school-messages" id="school-messages" role="log" aria-live="polite"></div>
       <form class="school-dm-form" id="school-dm-form">
         <div class="school-dm-compose">
-          <textarea id="school-dm-input" maxlength="2000" placeholder="메시지 입력 (선택, 최대 2,000자)"></textarea>
+          <textarea id="school-dm-input" maxlength="2000" placeholder="메시지 입력 (최대 2,000자)" aria-label="메시지 입력"></textarea>
           <button class="school-dm-submit" type="submit">보내기</button>
         </div>
         <div class="school-dm-file-row">
           <input id="school-dm-file" type="file" hidden/>
           <button id="school-dm-file-select" type="button">파일 첨부</button>
-          <span class="school-dm-file-name" id="school-dm-file-name">${selectedDmFile ? escapeHtml(selectedDmFile.name) : '파일을 선택하지 않았어요.'}</span>
-          <button id="school-dm-file-remove" type="button"${selectedDmFile ? '' : ' hidden'}>선택 취소</button>
+          <span class="school-dm-file-name" id="school-dm-file-name"></span>
+          <button id="school-dm-file-remove" type="button">선택 취소</button>
         </div>
       </form>
       <p class="school-dm-status" id="school-dm-status" aria-live="polite"></p>`;
-    const list = document.getElementById('school-messages');
-    list.scrollTop = list.scrollHeight;
+    wireForm(room);
+    renderMessages(true);
+    if(room.loaded) markSeenLatest(room);
+    renderThreads();
+    // 학생 목록이나 휴대폰 화면에서 눌렀을 때 대화창이 화면 밖에 있으면 보이는 곳으로 옮깁니다.
+    const target = window.matchMedia('(max-width:680px)').matches ? dmConversation : dmPanel;
+    const box = target.getBoundingClientRect();
+    if(box.top < 58 || box.top > window.innerHeight * 0.5) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    refreshRoom(room, true);
+  }
+
+  function wireForm(room){
+    const form = document.getElementById('school-dm-form');
+    const input = document.getElementById('school-dm-input');
     const fileInput = document.getElementById('school-dm-file');
     const fileName = document.getElementById('school-dm-file-name');
     const removeFile = document.getElementById('school-dm-file-remove');
+    const showFile = message=>{
+      fileName.textContent = message || (room.file ? room.file.name : '50MB 이하 파일을 보낼 수 있어요.');
+      removeFile.hidden = !room.file;
+    };
+    input.value = room.draft;
+    showFile();
+    input.addEventListener('input', ()=>{ room.draft = input.value; });
+    // 컴퓨터에서는 Enter로 보내고 Shift+Enter로 줄을 바꿉니다. (한글 조합 중 Enter는 무시)
+    input.addEventListener('keydown', event=>{
+      if(event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+      if(!window.matchMedia('(pointer:fine)').matches) return;
+      event.preventDefault();
+      form.requestSubmit();
+    });
     document.getElementById('school-dm-file-select').addEventListener('click', ()=>fileInput.click());
     fileInput.addEventListener('change', ()=>{
       const file = fileInput.files && fileInput.files[0];
-      if(!file) return;
-      if(file.size > maxDmFileSize){
-        selectedDmFile = null;
-        fileInput.value = '';
-        fileName.textContent = '파일은 50MB 이하여야 해요.';
-        removeFile.hidden = true;
-        return;
-      }
-      selectedDmFile = file;
-      fileName.textContent = file.name;
-      removeFile.hidden = false;
-    });
-    removeFile.addEventListener('click', ()=>{
-      selectedDmFile = null;
       fileInput.value = '';
-      fileName.textContent = '파일을 선택하지 않았어요.';
-      removeFile.hidden = true;
+      if(!file) return;
+      const tooLarge = file.size > maxDmFileSize;
+      room.file = tooLarge ? null : file;
+      showFile(tooLarge ? '파일은 50MB 이하여야 해요.' : '');
     });
-    document.getElementById('school-dm-form').addEventListener('submit', async event=>{
+    removeFile.addEventListener('click', ()=>{ room.file = null; showFile(); });
+    form.addEventListener('submit', event=>{
       event.preventDefault();
-      const input = document.getElementById('school-dm-input');
       const content = input.value.trim();
-      const file = selectedDmFile;
-      if(!content && !file) return;
-      event.currentTarget.querySelectorAll('textarea, input, button').forEach(control=>{ control.disabled = true; });
+      if(!content && !room.file) return;
+      const message = {
+        id: newMessageId(), fromMe: true, content, file: room.file,
+        fileUrl: '', fileName: '', createdAt: new Date().toISOString(), state: 'sending'
+      };
+      input.value = room.draft = '';
+      room.file = null;
+      showFile();
+      input.focus();
+      mergeMessages(room, [message]);
+      renderMessages(true);
+      deliver(room, message);
+    });
+  }
+
+  /** 화면에는 바로 보여 주고, 누른 순서대로 하나씩 보냅니다. */
+  function deliver(room, message){
+    const update = changes=>{
+      Object.assign(message, changes);
+      if(keyOf(room.peer) === active) renderMessages();
+    };
+    room.queue = room.queue.then(async ()=>{
       try{
-        const params = { recipientUsername: peerUsername, content: content };
-        if(file){
-          const uploaded = await uploadDmFile(file, progress=>{
-            const status = document.getElementById('school-dm-status');
-            if(status) status.textContent = `파일 업로드 중... ${progress}%`;
-          });
-          params.fileUrl = uploaded.fileUrl;
-          params.fileName = uploaded.fileName;
+        if(message.file && !message.fileUrl){
+          const uploaded = await uploadDmFile(message.file, progress=>update({ progress: `파일 올리는 중... ${progress}%` }));
+          update({ fileUrl: uploaded.fileUrl, fileName: uploaded.fileName, progress: '' });
         }
-        const result = await window.GwakuriAuth.call('sendDm', params);
-        if(!result.success) throw new Error(result.message || '메시지를 보내지 못했어요.');
-        selectedDmFile = null;
-        await openConversation(peerUsername);
+        const sent = await dm.send(room.peer, message);
+        receive(sent.peer, sent.message);
       }catch(error){
-        const status = document.getElementById('school-dm-status');
-        if(status) status.textContent = error.message || '메시지를 보내지 못했어요.';
-      }finally{
-        const currentForm = document.getElementById('school-dm-form');
-        if(currentForm) currentForm.querySelectorAll('textarea, input, button').forEach(control=>{ control.disabled = false; });
+        if(message.state) update({ state: 'failed', progress: '', error: error.message || '메시지를 보내지 못했어요.' });
       }
     });
   }
 
-  async function openConversation(peerUsername){
-    if(!sameUser(peerUsername, activePeer)) selectedDmFile = null;
-    activePeer = peerUsername;
-    dmConversation.innerHTML = '<p class="school-loading">대화를 불러오는 중...</p>';
-    try{
-      const result = await window.GwakuriAuth.call('listDmConversation', { peerUsername: peerUsername });
-      if(!result || !result.success) throw new Error(result && result.message || '대화를 불러오지 못했어요.');
-      activePeer = result.peerUsername;
-      renderConversation(activePeer, result.messages || []);
-      await loadThreads();
-    }catch(error){
-      dmConversation.textContent = error.message || '대화를 불러오지 못했어요.';
+  function receive(peer, message){
+    const room = rooms.get(keyOf(peer));
+    if(room){
+      const pending = room.messages.find(item=>item.id === message.id);
+      if(pending) pending.state = ''; // 전송 응답보다 실시간 알림이 먼저 와도 실패로 바뀌지 않게 합니다.
+      mergeMessages(room, [message]);
     }
+    touchThread(peer, message);
+    if(room && keyOf(peer) === active){
+      if(!document.hidden) markSeenLatest(room);
+      renderMessages(message.fromMe);
+    }
+    renderThreads();
   }
 
-  document.getElementById('school-dm-refresh').addEventListener('click', loadThreads);
+  async function loadOlder(button){
+    const room = rooms.get(active);
+    const oldest = room && room.messages.find(message=>!message.state);
+    if(!oldest) return;
+    button.disabled = true;
+    button.textContent = '불러오는 중...';
+    try{
+      const result = await dm.history(room.peer, oldest);
+      room.hasMore = result.hasMore;
+      mergeMessages(room, result.messages);
+    }catch(error){
+      showStatus(error.message);
+    }
+    if(keyOf(room.peer) === active) renderMessages();
+  }
+
+  function resync(){
+    loadThreads(true);
+    const room = rooms.get(active);
+    if(room) refreshRoom(room);
+  }
+
+  function startDm(){
+    if(!dm){
+      dmLive.textContent = '';
+      dmThreads.innerHTML = '<p class="school-empty">DM을 불러오지 못했어요. 페이지를 새로고침해주세요.</p>';
+      return;
+    }
+    dmThreads.addEventListener('click', event=>{
+      const button = event.target.closest('[data-thread-peer]');
+      if(button) openConversation(button.dataset.threadPeer);
+    });
+    dmConversation.addEventListener('click', event=>{
+      const button = event.target.closest('button');
+      const room = rooms.get(active);
+      if(!button || !room) return;
+      if(button.dataset.older) loadOlder(button);
+      if(button.dataset.discard){
+        room.messages = room.messages.filter(message=>message.id !== button.dataset.discard);
+        renderMessages();
+      }
+      if(button.dataset.retry){
+        const message = room.messages.find(item=>item.id === button.dataset.retry);
+        if(!message || message.state !== 'failed') return;
+        Object.assign(message, { state: 'sending', error: '' });
+        renderMessages(true);
+        deliver(room, message);
+      }
+    });
+    // 사진이 늦게 뜨면서 마지막 메시지가 가려지지 않게 합니다.
+    dmConversation.addEventListener('load', event=>{
+      const list = document.getElementById('school-messages');
+      if(list && event.target.tagName === 'IMG' &&
+        list.scrollHeight - list.scrollTop - list.clientHeight < event.target.offsetHeight + 80) list.scrollTop = list.scrollHeight;
+    }, true);
+    document.getElementById('school-dm-refresh').addEventListener('click', resync);
+    dm.on('message', event=>receive(event.peer, event.message));
+    dm.on('resync', resync);
+    dm.on('status', live=>{
+      dmLive.classList.toggle('on', live);
+      dmLive.textContent = live ? '실시간' : '재연결 중';
+    });
+    loadThreads();
+    dm.start();
+  }
+
   loadRoster();
-  loadThreads();
+  startDm();
 })();
 </script>
 </body>

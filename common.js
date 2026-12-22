@@ -201,11 +201,25 @@ body{
       .then(r => {
         // 토큰이 만료됐거나 서버에서 무효 처리된 경우 → 로그인 화면으로
         if (r && r.code === 'AUTH' && getSession()) {
-          sessionStore.removeItem(SESSION_KEY);
+          clearSession();
           location.reload();
         }
         return r;
       });
+  }
+  // ── 빠른 로그인 ──
+  // 비밀번호 확인을 Supabase에서 먼저 하고, 안 되면(첫 로그인, 비밀번호 오류, 연결 실패 등)
+  // null을 돌려줘 기존 Apps Script 로그인으로 확인합니다.
+  function callFastLogin(body, timeoutMs){
+    const base = window.APP_CONFIG && window.APP_CONFIG.SUPABASE_URL;
+    if (!base) return Promise.resolve(null);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // 헤더를 붙이지 않으면 브라우저의 사전 확인 요청(preflight)이 생략되어 왕복이 한 번 줄어듭니다.
+    return fetch(base + '/functions/v1/member-login', {
+      method: 'POST', body: JSON.stringify(body), signal: controller.signal
+    }).then(r => r.json()).then(r => (r && r.success ? r : null)).catch(() => null)
+      .finally(() => clearTimeout(timer));
   }
   function getSession(){
     try{
@@ -216,9 +230,13 @@ body{
   function setSession(sess){
     sessionStore.setItem(SESSION_KEY, JSON.stringify(sess));
   }
+  // 로그아웃하면 DM(Supabase) 로그인 정보도 이 기기에서 함께 지웁니다.
+  function clearSession(){
+    [SESSION_KEY, 'gwakuriDmOwner', 'gwakuriDmAuth'].forEach(key => sessionStore.removeItem(key));
+  }
   function logout(){
     const sess = getSession();
-    const done = () => { sessionStore.removeItem(SESSION_KEY); location.reload(); };
+    const done = () => { clearSession(); location.reload(); };
     if (sess && sess.token) {
       Promise.race([
         fetch(AUTH_SCRIPT_URL, { method: "POST", body: new URLSearchParams({ action: 'logout', authToken: sess.token }) }),
@@ -264,6 +282,19 @@ body{
   문의·제안: <a href="board.html">게시판에 글 남기기</a>
 </footer>`;
   document.body.insertAdjacentHTML('beforeend',FOOT);
+
+  // 빠른 로그인 직후 한 번, 회원 탭의 최신 권한과 프로필을 다시 확인합니다.
+  if(session && session.verifyInfo){
+    authCall('getMyInfo', {}).then(result=>{
+      const latest = getSession();
+      if(!result || !result.success || !latest) return;
+      delete latest.verifyInfo;
+      latest.role = result.role || 'user';
+      latest.muted = !!result.muted;
+      latest.profileImageUrl = result.profileImageUrl || '';
+      setSession(latest);
+    }).catch(()=>{});
+  }
 
   // Hamburger
   document.getElementById('bw-hbg').addEventListener('click',()=>{
@@ -453,7 +484,8 @@ body{
           payload.emailProof = emailProof;
           payload.studentId = studentIdEl.value.trim();
         }
-        const r = await authCall(action, payload);
+        const fast = action==='login' ? await callFastLogin({ username:u, password:p }, 5000) : null;
+        const r = fast || await authCall(action, payload);
         if(r.success){
           if(action==='signup'){
             say(r.message||'가입되었습니다. 로그인해주세요.', 'ok');
@@ -468,7 +500,7 @@ body{
           } else {
             setSession({
               username:r.username, role:r.role||'user', muted:!!r.muted, token:r.token||'', ts:Date.now(),
-              profileImageUrl:r.profileImageUrl||'', profileLoaded:true
+              profileImageUrl:r.profileImageUrl||'', profileLoaded:true, verifyInfo:!!fast
             });
             location.reload();
             return;
@@ -482,6 +514,8 @@ body{
       submitBtn.disabled = false;
     }
     submitBtn.addEventListener('click', submit);
+    // 아이디를 입력하는 동안 로그인 서버를 미리 깨워 둡니다.
+    userEl.addEventListener('focus', ()=>{ callFastLogin({}, 5000); }, { once:true });
     passEl.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
     passConfirmEl.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
     userEl.addEventListener('keydown', e=>{ if(e.key==='Enter') passEl.focus(); });

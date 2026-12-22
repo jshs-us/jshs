@@ -1,4 +1,7 @@
 project_id = "mjmcmadmsqdirdqhtlks"
 
-[functions.username-login]
+[functions.dm-bridge]
+verify_jwt = false
+
+[functions.member-login]
 verify_jwt = false

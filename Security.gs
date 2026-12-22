@@ -14,17 +14,26 @@ var Security = (function () {
       getUploadSignature: { limit: 20, windowSec: 3600 },
       updateStudentId: { limit: 5, windowSec: 60 },
       createPostDirect: { limit: 10, windowSec: 600 },
+      updatePost: { limit: 20, windowSec: 600 },
       addComment: { limit: 20, windowSec: 300 },
       sendDm: { limit: 30, windowSec: 60 },
+      getDmSession: { limit: 20, windowSec: 300 },
+      ensureDmPeer: { limit: 30, windowSec: 300 },
       fineSubmitProof: { limit: 10, windowSec: 3600 },
       eggSubmitScore: { limit: 30, windowSec: 600 },
       _default: { limit: 120, windowSec: 60 }
     },
-    GLOBAL_RATE: { limit: 600, windowSec: 60 },
+    GLOBAL_AUTH_RATE: { limit: 600, windowSec: 60 },
+    RAW_EXTENSIONS: ['hwp', 'hwpx', 'cell', 'show', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'txt', 'md',
+      'zip', '7z', 'rar', 'json', 'ipynb', 'py', 'c', 'cpp', 'java', 'tex', 'ggb', 'stl'],
     PUBLIC_ACTIONS: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
     ADMIN_ONLY: ['listUsers', 'setRole', 'setMuted', 'resetPassword', 'kickUser'],
     MANAGER_UP: ['adminDeletePost'],
-    ACTIVITY_MANAGERS: ['activityCreate', 'activityUpdate', 'activityDelete'],
+    // 동시에 여러 번 눌러 제한을 피하면 안 되는 요청은 잠그고 셉니다. 나머지는 서로 기다리지 않습니다.
+    STRICT_RATE: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
+    // 탐활은 교사만 발급·수정합니다. 관리자는 잘못된 기록을 삭제만 할 수 있습니다.
+    TEACHER_ONLY: ['activityCreate', 'activityUpdate'],
+    ACTIVITY_DELETERS: ['activityDelete'],
     FINE_ADMIN_ONLY: ['fineListAll', 'fineCreate', 'fineUpdateStatus']
   };
 
@@ -89,6 +98,7 @@ var Security = (function () {
   function bumpTokenVersion(username) {
     var next = parseInt(tokenVersion_(username), 10) + 1;
     properties_().setProperty('tv:' + username, String(next));
+    properties_().setProperty('tm:' + String(username).trim().toLowerCase(), String(Date.now()));
   }
 
   function sign_(payload) {
@@ -123,8 +133,34 @@ var Security = (function () {
 
   function verifyToken(token) {
     var payload = unsign_(token);
-    if (!payload || payload.t !== 's' || !payload.u) return null;
-    return String(payload.v) === String(tokenVersion_(payload.u)) ? payload.u : null;
+    if (payload && payload.t === 's' && payload.u) {
+      return String(payload.v) === String(tokenVersion_(payload.u)) ? payload.u : null;
+    }
+    return verifyFastToken_(token);
+  }
+
+  /**
+   * 빠른 로그인(Supabase member-login)이 발급한 토큰을 확인합니다.
+   * 로그아웃·비밀번호 변경·탈퇴 이전에 발급된 토큰은 거부합니다.
+   */
+  function verifyFastToken_(token) {
+    var key = fastLoginKey_();
+    var parts = typeof token === 'string' && token.length < 2000 ? /^f1_([\w-]+)\.([\w-]+)$/.exec(token) : null;
+    if (!key || !parts) return null;
+    var expected = base64Url_(Utilities.computeHmacSha256Signature(Utilities.newBlob(parts[1]).getBytes(), key));
+    if (!safeEqual_(parts[2], expected)) return null;
+    try {
+      var payload = JSON.parse(decodeString_(parts[1]));
+      if (!payload.u || !payload.iat || !payload.exp || payload.exp < nowSec_()) return null;
+      var validAfter = Number(properties_().getProperty('tm:' + String(payload.u).toLowerCase()) || 0);
+      return payload.iat > validAfter ? payload.u : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function isFastToken(token) {
+    return String(token || '').indexOf('f1_') === 0;
   }
 
   function rateHit_(key, limit, windowSec) {
@@ -146,16 +182,13 @@ var Security = (function () {
   }
 
   function rateOk_(action, identity) {
-    var lock = LockService.getScriptLock();
-    lock.waitLock(3000);
-    try {
-      var cache = CacheService.getScriptCache();
-      if (!rateHitLocked_(cache, 'global', CONFIG.GLOBAL_RATE.limit, CONFIG.GLOBAL_RATE.windowSec)) return false;
-      var rule = CONFIG.RATE[action] || CONFIG.RATE._default;
-      return rateHitLocked_(cache, action + ':' + identity, rule.limit, rule.windowSec);
-    } finally {
-      lock.releaseLock();
+    var rule = CONFIG.RATE[action] || CONFIG.RATE._default;
+    if (CONFIG.STRICT_RATE.indexOf(action) >= 0) {
+      // 여러 아이디를 돌려 가며 시도하는 것도 막기 위해 전체 횟수를 함께 셉니다.
+      return rateHit_('global-auth', CONFIG.GLOBAL_AUTH_RATE.limit, CONFIG.GLOBAL_AUTH_RATE.windowSec) &&
+        rateHit_(action + ':' + identity, rule.limit, rule.windowSec);
     }
+    return rateHitLocked_(CacheService.getScriptCache(), action + ':' + identity, rule.limit, rule.windowSec);
   }
 
   function userCodeKey_(purpose, email) {
@@ -281,7 +314,11 @@ var Security = (function () {
     } else {
       folder = userUploadFolder_(purpose, user.username);
     }
-    var publicId = Utilities.getUuid();
+    // Cloudinary는 한글·오피스 같은 일반 파일의 확장자를 저장 이름에서만 가져옵니다.
+    // 붙이지 않으면 받은 파일이 확장자 없이 저장되어 열리지 않습니다.
+    var extension = (/\.([A-Za-z0-9]{1,8})$/.exec(String(params.fileName || '')) || ['', ''])[1].toLowerCase();
+    var publicId = Utilities.getUuid() +
+      ((purpose === 'board' || purpose === 'dm') && CONFIG.RAW_EXTENSIONS.indexOf(extension) >= 0 ? '.' + extension : '');
     var timestamp = nowSec_();
     var signature = Utilities.computeDigest(
       Utilities.DigestAlgorithm.SHA_1,
@@ -327,16 +364,20 @@ var Security = (function () {
       if (CONFIG.MANAGER_UP.indexOf(action) >= 0 && user.role !== 'admin' && user.role !== 'manager') {
         return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
       }
-      if (CONFIG.ACTIVITY_MANAGERS.indexOf(action) >= 0 && user.role !== 'admin' && user.role !== 'teacher') {
+      if (CONFIG.TEACHER_ONLY.indexOf(action) >= 0 && user.role !== 'teacher') {
+        return { ok: false, response: { success: false, message: '탐활서는 선생님만 발급하고 수정할 수 있어요.', code: 'FORBIDDEN' } };
+      }
+      if (CONFIG.ACTIVITY_DELETERS.indexOf(action) >= 0 && user.role !== 'admin' && user.role !== 'teacher') {
         return { ok: false, response: { success: false, message: '탐활 관리 권한이 없어요.', code: 'FORBIDDEN' } };
       }
       if (CONFIG.FINE_ADMIN_ONLY.indexOf(action) >= 0 && CONFIG.FINE_ADMINS.indexOf(user.username) < 0) {
         return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
       }
-      if (user.muted && (action === 'createPostDirect' || action === 'addComment' || action === 'sendDm')) {
+      if (user.muted && ['createPostDirect', 'updatePost', 'addComment', 'sendDm'].indexOf(action) >= 0) {
         return { ok: false, response: { success: false, message: '작성 금지 상태예요.', code: 'MUTED' } };
       }
       if (!isPublic) {
+        if (isFastToken(params.authToken)) recordFastLogin_(user.username);
         ['actor', 'author', 'username'].forEach(function (key) { params[key] = user.username; });
       }
     }
@@ -360,6 +401,7 @@ var Security = (function () {
       if (action === 'getUploadSignature') return response_(uploadSignature_(params, user));
       if (action === 'logout') {
         bumpTokenVersion(user.username);
+        revokeDmSessions_(user.username);
         return response_({ success: true });
       }
       if (action === 'signup') {
@@ -386,11 +428,15 @@ var Security = (function () {
       if (!parsed || !parsed.success) return response_(parsed);
       if (action === 'login') {
         parsed.token = issueToken(parsed.username);
+        // 다음부터는 빠른 로그인으로 들어올 수 있게 준비합니다.
+        saveLoginCredential_(parsed.username, String(params.password || ''), true);
       } else if (action === 'changePassword' && user) {
         bumpTokenVersion(user.username);
         parsed.token = issueToken(user.username);
+        revokeDmSessions_(user.username);
       } else if (action === 'resetPassword' || action === 'kickUser') {
         bumpTokenVersion(String(params.targetUsername || '').trim());
+        if (action === 'resetPassword') revokeDmSessions_(params.targetUsername);
       }
       return response_(parsed);
     } catch (error) {

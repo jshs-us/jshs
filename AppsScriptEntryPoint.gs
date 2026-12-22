@@ -12,7 +12,7 @@ const APP_TABLES = {
   },
   posts: {
     name: '게시글',
-    headers: ['id', 'title', 'content', 'author', 'createdAt', 'likes', 'views', 'fileUrl', 'fileName', 'deleted'],
+    headers: ['id', 'title', 'content', 'author', 'createdAt', 'likes', 'views', 'fileUrl', 'fileName', 'deleted', 'updatedAt'],
     appendMissing: true
   },
   comments: {
@@ -43,7 +43,10 @@ const APP_TABLES = {
   },
   activities: {
     name: '탐활',
-    headers: ['id', 'representative', 'students', 'location', 'time', 'createdBy', 'createdAt', 'updatedAt'],
+    headers: [
+      'id', 'representative', 'students', 'location', 'time', 'createdBy', 'createdAt', 'updatedAt',
+      'date', 'teacher', 'notes'
+    ],
     appendMissing: true
   },
   eggs: {
@@ -60,7 +63,9 @@ const MAX_POST_TITLE = 120;
 const MAX_POST_CONTENT = 12000;
 const MAX_COMMENT_LENGTH = 2000;
 const MAX_DM_LENGTH = 2000;
-const ACTIVITY_TIMES = ['1면학(7시 10분~8시 20분)', '2면학(8시 30분~9시 30분)', '3면학(9시 50분~11시 30분)'];
+const ACTIVITY_PERIODS = ['오후 1면학', '오후 2면학', '저녁 1면학', '저녁 2면학', '저녁 3면학'];
+const ACTIVITY_NO_DEVICE_PERIOD = '저녁 3면학';      // 전자기기를 기본으로 허용하지 않는 시간
+const ACTIVITY_DEVICE_NOTE = '3면학 전자기기 필요';  // 이 비고가 있을 때만 허용
 
 function doPost(e) {
   if (typeof Security === 'undefined' || typeof Security.wrap !== 'function') {
@@ -83,6 +88,8 @@ function doPost_original(e) {
     listDmThreads: actionListDmThreads_,
     listDmConversation: actionListDmConversation_,
     sendDm: actionSendDm_,
+    getDmSession: actionGetDmSession_,
+    ensureDmPeer: actionEnsureDmPeer_,
     activityList: actionActivityList_,
     activityCreate: actionActivityCreate_,
     activityUpdate: actionActivityUpdate_,
@@ -91,6 +98,8 @@ function doPost_original(e) {
     getPost: actionGetPost_,
     createPostDirect: actionCreatePost_,
     adminDeletePost: actionDeletePost_,
+    deletePost: actionDeletePost_,
+    updatePost: actionUpdatePost_,
     likePost: actionLikePost_,
     listComments: actionListComments_,
     addComment: actionAddComment_,
@@ -225,6 +234,7 @@ function runInactivityAccountMaintenance() {
     if (outcome.sent5Month) summary.sent5Month++;
     summary.failedEmails += outcome.failedEmails || 0;
   });
+  flushDmDeletes_();
   const result = '비활성 계정 점검 완료: 3개월 안내 ' + summary.sent3Month +
     '건, 삭제 예정 안내 ' + summary.sent5Month + '건, 계정 삭제 ' + summary.deleted +
     '건, 이메일 실패 ' + summary.failedEmails + '건, 보호 계정 ' + summary.protected + '건';
@@ -241,6 +251,7 @@ function isInactivityDeletionProtected_(member) {
 }
 
 function deleteInactiveMember_(member) {
+  queueDmDelete_(member.username);
   deleteDmMessagesForMember_(member.username);
   tableRows_('devices').filter(function (row) {
     return sameName_(row.username, member.username);
@@ -318,6 +329,7 @@ function resetMemberPasswordFromEditor() {
   }
   const salt = Utilities.getUuid() + Utilities.getUuid();
   const hash = passwordHash_(password, salt);
+  forgetLoginCredential_(username);
   withWriteLock_(function () {
     const member = findMember_(username);
     if (!member) throw new Error('회원을 찾을 수 없어요: ' + username);
@@ -326,70 +338,69 @@ function resetMemberPasswordFromEditor() {
     setByHeader_(sheet, member.__row, 'passwordHash', hash);
     clearLegacyPassword_(sheet, member.__row);
   });
+  saveLoginCredential_(username, password);
   Security.bumpTokenVersion(username);
   props.deleteProperty('RESET_MEMBER_USERNAME');
   props.deleteProperty('RESET_MEMBER_TEMP_PASSWORD');
   return '임시 비밀번호를 설정하고 기존 로그인 토큰을 만료시켰어요.';
 }
 
+// 시트 서비스는 한 번 부를 때마다 구글 서버를 왕복하므로, 한 요청 안에서는 연결과 머리글을 다시 읽지 않습니다.
+// (요청마다 새로 실행되기 때문에 다음 요청에는 남지 않습니다. 회원·글 같은 데이터는 저장해 두지 않습니다.)
+let openedDatabase_ = null;
+const openedTables_ = {};
+
 function database_() {
-  return SpreadsheetApp.openById(APP_DB_SPREADSHEET_ID);
+  if (!openedDatabase_) openedDatabase_ = SpreadsheetApp.openById(APP_DB_SPREADSHEET_ID);
+  return openedDatabase_;
 }
 
 function table_(key) {
+  return openTable_(key).sheet;
+}
+
+function openTable_(key) {
+  if (openedTables_[key]) return openedTables_[key];
   const spec = APP_TABLES[key];
   if (!spec) throw new Error('알 수 없는 데이터 테이블입니다: ' + key);
   const ss = database_();
-  let sheet = ss.getSheetByName(spec.name);
-  if (!sheet) {
-    sheet = ss.insertSheet(spec.name);
+  const sheet = ss.getSheetByName(spec.name) || ss.insertSheet(spec.name);
+  const lastCol = sheet.getLastColumn();
+  const headers = lastCol
+    ? sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function (value) { return String(value).trim(); })
+    : [];
+  if (!headers.some(Boolean)) {
     writeRow_(sheet, 1, spec.headers);
-    return sheet;
+    return (openedTables_[key] = { sheet: sheet, headers: spec.headers.slice() });
   }
-  if (sheet.getLastRow() === 0 || sheet.getLastColumn() === 0) {
-    writeRow_(sheet, 1, spec.headers);
-    return sheet;
+  const missing = spec.headers.filter(function (header) { return headers.indexOf(header) < 0; });
+  if (missing.length && !spec.appendMissing) {
+    throw new Error('"' + spec.name + '" 탭의 1행에 필요한 열이 없습니다: ' + missing.join(', ') +
+      '. 기존 데이터를 확인한 뒤 열 제목을 맞춰주세요.');
   }
-  const current = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0]
-    .map(function (value) { return String(value).trim(); });
-  if (spec.appendMissing) {
-    spec.headers.forEach(function (header) {
-      if (current.indexOf(header) < 0) {
-        const col = sheet.getLastColumn() + 1;
-        sheet.getRange(1, col).setNumberFormat('@').setValue(header);
-        current.push(header);
-      }
-    });
-  } else {
-    const missing = spec.headers.filter(function (header) { return current.indexOf(header) < 0; });
-    if (missing.length) {
-      throw new Error('"' + spec.name + '" 탭의 1행에 필요한 열이 없습니다: ' + missing.join(', ') +
-        '. 기존 데이터를 확인한 뒤 열 제목을 맞춰주세요.');
-    }
-  }
-  return sheet;
+  missing.forEach(function (header) {
+    headers.push(header);
+    sheet.getRange(1, headers.length).setNumberFormat('@').setValue(header);
+  });
+  return (openedTables_[key] = { sheet: sheet, headers: headers });
+}
+
+function fieldName_(spec, header) {
+  return Object.keys(spec.columns || {}).find(function (field) {
+    return spec.columns[field] === header;
+  }) || header;
 }
 
 function tableRows_(key) {
   const spec = APP_TABLES[key];
-  const sheet = table_(key);
-  const lastRow = sheet.getLastRow();
-  const lastCol = sheet.getLastColumn();
-  if (lastRow < 2 || lastCol < 1) return [];
-  const headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function (value) {
-    return String(value).trim();
-  });
-  return sheet.getRange(2, 1, lastRow - 1, lastCol).getValues().map(function (cells, index) {
+  const table = openTable_(key);
+  const fields = table.headers.map(function (header) { return fieldName_(spec, header); });
+  return table.sheet.getDataRange().getValues().slice(1).map(function (cells, index) {
     const item = { __row: index + 2 };
-    headers.forEach(function (header, col) {
-      const canonical = Object.keys(spec.columns || {}).find(function (field) {
-        return spec.columns[field] === header;
-      }) || header;
-      item[canonical] = cells[col];
-    });
+    fields.forEach(function (field, col) { item[field] = cells[col] == null ? '' : cells[col]; });
     return item;
   }).filter(function (item) {
-    return Object.keys(item).some(function (key) { return key !== '__row' && item[key] !== '' && item[key] != null; });
+    return Object.keys(item).some(function (key) { return key !== '__row' && item[key] !== ''; });
   });
 }
 
@@ -419,17 +430,11 @@ function appendRow_(sheet, values) {
 
 function appendRecord_(key, record) {
   const spec = APP_TABLES[key];
-  const sheet = table_(key);
-  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0].map(function (value) {
-    return String(value).trim();
-  });
-  const values = headers.map(function (header) {
-    const canonical = Object.keys(spec.columns || {}).find(function (field) {
-      return spec.columns[field] === header;
-    }) || header;
-    return record[canonical] == null ? '' : record[canonical];
-  });
-  appendRow_(sheet, values);
+  const table = openTable_(key);
+  appendRow_(table.sheet, table.headers.map(function (header) {
+    const value = record[fieldName_(spec, header)];
+    return value == null ? '' : value;
+  }));
 }
 
 function rawRowsFromSheet_(sheetName) {
@@ -526,17 +531,13 @@ function migrateLegacyEggs_() {
 }
 
 function setByHeader_(sheet, rowIndex, header, value) {
-  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0].map(function (value) {
-    return String(value).trim();
-  });
-  const spec = Object.keys(APP_TABLES).map(function (key) { return APP_TABLES[key]; })
-    .find(function (item) { return item.name === sheet.getName(); });
-  const physicalHeader = spec && spec.columns && spec.columns[header] || header;
-  const col = headers.indexOf(physicalHeader);
+  const key = Object.keys(openedTables_).find(function (name) { return openedTables_[name].sheet === sheet; });
+  if (!key) throw new Error('데이터 테이블을 먼저 열어주세요.');
+  const columns = APP_TABLES[key].columns;
+  const physicalHeader = columns && columns[header] || header;
+  const col = openedTables_[key].headers.indexOf(physicalHeader);
   if (col < 0) throw new Error('필요한 열을 찾을 수 없어요: ' + physicalHeader);
-  const cell = sheet.getRange(rowIndex, col + 1);
-  cell.setNumberFormat('@');
-  cell.setValue(value);
+  sheet.getRange(rowIndex, col + 1).setNumberFormat('@').setValue(value);
 }
 
 function legacyPasswordValue_(row) {
@@ -544,15 +545,8 @@ function legacyPasswordValue_(row) {
 }
 
 function clearLegacyPassword_(sheet, rowIndex) {
-  const lastCol = sheet.getLastColumn();
-  if (lastCol < 1) return;
-  const headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function (value) {
-    return String(value).trim();
-  });
-  headers.forEach(function (header, index) {
-    if (header === 'password' || header === '비밀번호') {
-      sheet.getRange(rowIndex, index + 1).clearContent();
-    }
+  openTable_('members').headers.forEach(function (header, index) {
+    if (header === 'password' || header === '비밀번호') sheet.getRange(rowIndex, index + 1).clearContent();
   });
 }
 
@@ -611,28 +605,7 @@ function removeLegacyPasswordColumns() {
 function findMember_(username) {
   const target = String(username || '').trim();
   if (!target) return null;
-  const sheet = table_('members');
-  const lastRow = sheet.getLastRow();
-  const lastCol = sheet.getLastColumn();
-  if (lastRow < 2 || lastCol < 1) return null;
-  const headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function (value) {
-    return String(value).trim();
-  });
-  const usernameCol = headers.indexOf('username');
-  if (usernameCol < 0) throw new Error('회원 탭에서 username 열을 찾을 수 없어요.');
-  const finder = sheet.getRange(2, usernameCol + 1, lastRow - 1, 1)
-    .createTextFinder(target)
-    .matchCase(false);
-  let found = finder.findNext();
-  while (found && !sameName_(found.getDisplayValue(), target)) {
-    found = finder.findNext();
-  }
-  if (!found) return null;
-  const row = { __row: found.getRow() };
-  sheet.getRange(found.getRow(), 1, 1, lastCol).getValues()[0].forEach(function (value, col) {
-    row[headers[col]] = value;
-  });
-  return row;
+  return tableRows_('members').find(function (row) { return sameName_(row.username, target); }) || null;
 }
 
 function findMemberByEmail_(email) {
@@ -742,7 +715,10 @@ function withWriteLock_(callback) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    return callback();
+    const result = callback();
+    // 모아 둔 쓰기를 잠금이 풀리기 전에 저장해야 다음 요청이 최신 값을 읽습니다.
+    SpreadsheetApp.flush();
+    return result;
   } finally {
     lock.releaseLock();
   }
@@ -841,6 +817,9 @@ function actionSignup_(p) {
     if (findMember_(username)) throw new Error('이미 사용 중인 아이디예요.');
     if (findMemberByStudentId_(studentId)) throw new Error('이미 등록된 학번이에요.');
     if (emailInUse_(email, '')) throw new Error('이미 다른 계정에서 쓰는 이메일이에요.');
+    // 같은 이름을 쓰던 예전 회원의 로그인 정보와 DM이 새 회원에게 이어지지 않게 먼저 지웁니다.
+    queueDmDelete_(username);
+    flushDmDelete_(username);
     if (!Security.consumeEmailProof(p.emailProof, email, 'signup', '')) {
       throw new Error('이메일 인증이 만료됐어요. 다시 인증해주세요.');
     }
@@ -886,8 +865,8 @@ function actionLogin_(p) {
       clearLegacyPassword_(sheet, latest.__row);
     }
     setByHeader_(sheet, latest.__row, 'lastLoginAt', nowIso_());
-    setByHeader_(sheet, latest.__row, 'inactivity3MonthNoticeAt', '');
-    setByHeader_(sheet, latest.__row, 'inactivity5MonthNoticeAt', '');
+    if (latest.inactivity3MonthNoticeAt) setByHeader_(sheet, latest.__row, 'inactivity3MonthNoticeAt', '');
+    if (latest.inactivity5MonthNoticeAt) setByHeader_(sheet, latest.__row, 'inactivity5MonthNoticeAt', '');
     return {
       success: true,
       username: String(latest.username || ''),
@@ -912,6 +891,7 @@ function actionChangePassword_(p) {
   }
   const salt = Utilities.getUuid() + Utilities.getUuid();
   const hash = passwordHash_(newPassword, salt);
+  forgetLoginCredential_(member.username); // 실패하면 여기서 멈춰, 예전 비밀번호가 빠른 로그인에 남지 않게 합니다.
   withWriteLock_(function () {
     const latest = findMember_(username);
     if (!latest || String(latest.passwordSalt || '') !== member.salt ||
@@ -923,6 +903,7 @@ function actionChangePassword_(p) {
     setByHeader_(sheet, latest.__row, 'passwordHash', hash);
     clearLegacyPassword_(sheet, latest.__row);
   });
+  saveLoginCredential_(member.username, newPassword);
   return { success: true, message: '비밀번호를 변경했어요.' };
 }
 
@@ -954,7 +935,7 @@ function actionUpdateStudentId_(p) {
   if (!isValidStudentId_(studentId)) {
     throw new Error('학번 형식은 2026-1-2-03처럼 입력해주세요. (1~3학년, 1~4반)');
   }
-  return withWriteLock_(function () {
+  const result = withWriteLock_(function () {
     const member = findMember_(username);
     if (!member) throw new Error('회원 정보를 찾을 수 없어요.');
     if (normalizeRole_(member.role) === 'teacher') {
@@ -967,6 +948,8 @@ function actionUpdateStudentId_(p) {
     setByHeader_(table_('members'), member.__row, 'studentId', studentId);
     return { success: true, studentId: studentId };
   });
+  syncDmMember_(username);
+  return result;
 }
 
 function actionListSchoolStudents_() {
@@ -1015,65 +998,109 @@ function actionListSchoolStudents_() {
 }
 
 function activityObject_(row) {
-  let students;
-  try {
-    students = JSON.parse(String(row.students || ''));
-  } catch (error) {
-    throw new Error('저장된 탐활 학생 목록을 읽을 수 없어요.');
-  }
-  if (!Array.isArray(students) || students.some(function (name) { return typeof name !== 'string'; })) {
-    throw new Error('저장된 탐활 학생 목록 형식이 올바르지 않아요.');
-  }
   return {
     id: String(row.id || ''),
+    date: activityDate_(row),
+    // 예전 양식의 '1면학(7시 10분~8시 20분)'은 저녁 면학입니다.
+    periods: String(row.time || '').split(',').map(function (period) {
+      return period.trim().replace(/^([1-3])면학\(.*\)$/, '저녁 $1면학');
+    }).filter(Boolean),
     representative: String(row.representative || ''),
-    students: students,
+    students: storedList_(row.students),
+    teacher: String(row.teacher || ''),
     location: String(row.location || ''),
-    time: String(row.time || ''),
+    notes: storedList_(row.notes),
     createdBy: String(row.createdBy || ''),
     createdAt: row.createdAt || '',
     updatedAt: row.updatedAt || ''
   };
 }
 
-function activityRecordFromParams_(p) {
-  const representativeName = requiredText_(p.representative, '대표 학생', 30);
-  const representative = findMember_(representativeName);
-  if (!representative || normalizeRole_(representative.role) === 'teacher') {
-    throw new Error('대표 학생을 회원 목록에서 선택해주세요.');
-  }
-  const rawStudents = requiredText_(p.students, '학생 목록', 10000);
-  let requestedStudents;
+/** 셀에 저장된 목록을 읽습니다. 한 줄이 손상되어도 전체 목록이 막히지 않게 빈 목록으로 처리합니다. */
+function storedList_(value) {
+  if (!value) return [];
   try {
-    requestedStudents = JSON.parse(rawStudents);
+    const items = JSON.parse(String(value));
+    return Array.isArray(items) ? items.map(String) : [];
   } catch (error) {
-    throw new Error('학생 목록을 확인해주세요.');
+    console.error('[탐활] 목록을 읽을 수 없는 셀이 있어요: ' + String(value).slice(0, 80));
+    return [];
   }
-  if (!Array.isArray(requestedStudents) || requestedStudents.length === 0 || requestedStudents.length > 100) {
-    throw new Error('학생 목록을 선택해주세요. (최대 100명)');
+}
+
+function activityDate_(row) {
+  const value = row.date || row.createdAt;
+  if (!value) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return String(value);
+  const date = new Date(value);
+  return isNaN(date.getTime()) ? '' : Utilities.formatDate(date, 'Asia/Seoul', 'yyyy-MM-dd');
+}
+
+function listParam_(value, label, maxItems, maxLength) {
+  let items;
+  try {
+    items = JSON.parse(String(value || '[]'));
+  } catch (error) {
+    items = null;
   }
-  const studentNames = [];
-  requestedStudents.forEach(function (name) {
-    const requestedName = requiredText_(name, '학생', 30);
-    if (studentNames.some(function (saved) { return sameName_(saved, requestedName); })) {
-      throw new Error('학생 목록에 같은 이름이 중복되어 있어요.');
-    }
-    const member = findMember_(requestedName);
-    if (!member || normalizeRole_(member.role) === 'teacher') {
-      throw new Error('회원 목록에 없는 학생이 포함되어 있어요.');
-    }
-    studentNames.push(String(member.username));
+  if (!Array.isArray(items) || items.length > maxItems) throw new Error(label + '을(를) 확인해주세요.');
+  const result = [];
+  items.forEach(function (item) {
+    const text = requiredText_(String(item).replace(/\s+/g, ' '), label, maxLength);
+    if (!result.some(function (saved) { return sameName_(saved, text); })) result.push(text);
   });
-  if (!studentNames.some(function (name) { return sameName_(name, representative.username); })) {
-    throw new Error('대표 학생은 학생 목록에도 포함되어야 해요.');
+  return result;
+}
+
+function activityRecordFromParams_(p) {
+  const date = requiredText_(p.date, '탐활 날짜', 10);
+  const parsed = new Date(date + 'T00:00:00Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    throw new Error('탐활 날짜를 확인해주세요.');
   }
-  const time = requiredText_(p.time, '탐활 시간', 80);
-  if (ACTIVITY_TIMES.indexOf(time) < 0) throw new Error('탐활 시간을 선택해주세요.');
+
+  const requestedPeriods = listParam_(p.periods, '탐활 시간', ACTIVITY_PERIODS.length, 20);
+  if (!requestedPeriods.length || requestedPeriods.some(function (period) { return ACTIVITY_PERIODS.indexOf(period) < 0; })) {
+    throw new Error('탐활 시간을 선택해주세요.');
+  }
+  const periods = ACTIVITY_PERIODS.filter(function (period) { return requestedPeriods.indexOf(period) >= 0; });
+
+  const members = {};
+  tableRows_('members').forEach(function (member) {
+    members[String(member.username || '').trim().toLowerCase()] = member;
+  });
+  const student = function (name) {
+    const member = members[String(name).trim().toLowerCase()];
+    if (!member || normalizeRole_(member.role) === 'teacher') {
+      throw new Error('학생 회원이 아닌 이름이 있어요: ' + String(name).slice(0, 30));
+    }
+    return String(member.username).trim();
+  };
+  const representative = student(requiredText_(p.representative, '대표 학생', 30));
+  const students = [representative];
+  listParam_(p.students, '함께하는 학생', 100, 30).map(student).forEach(function (name) {
+    if (students.indexOf(name) < 0) students.push(name);
+  });
+
+  const teacher = members[requiredText_(p.teacher, '담당교사', 30).toLowerCase()];
+  if (!teacher || normalizeRole_(teacher.role) !== 'teacher') {
+    throw new Error('담당교사는 교사 권한이 있는 회원만 선택할 수 있어요.');
+  }
+
+  const notes = listParam_(p.notes, '비고', 10, 60);
+  if (notes.indexOf(ACTIVITY_DEVICE_NOTE) >= 0 && periods.indexOf(ACTIVITY_NO_DEVICE_PERIOD) < 0) {
+    throw new Error("'" + ACTIVITY_DEVICE_NOTE + "'는 저녁 3면학을 선택했을 때만 쓸 수 있어요.");
+  }
+  const location = text_(String(p.location || '').replace(/\s+/g, ' '), 120);
+  if (!location) throw new Error('탐활 장소를 입력해주세요.');
   return {
-    representative: String(representative.username),
-    students: JSON.stringify(studentNames),
-    location: requiredText_(p.location, '탐활 장소', 120),
-    time: time
+    date: date,
+    time: periods.join(', '),
+    representative: representative,
+    students: JSON.stringify(students),
+    teacher: String(teacher.username).trim(),
+    location: location,
+    notes: JSON.stringify(notes)
   };
 }
 
@@ -1084,32 +1111,24 @@ function actionActivityList_() {
 }
 
 function actionActivityCreate_(p) {
-  return withWriteLock_(function () {
-    const fields = activityRecordFromParams_(p);
-    const now = nowIso_();
-    const activity = {
-      id: newId_(), representative: fields.representative, students: fields.students,
-      location: fields.location, time: fields.time, createdBy: requiredText_(p.username, '작성자', 30),
-      createdAt: now, updatedAt: now
-    };
-    appendRecord_('activities', activity);
-    return { success: true, activity: activityObject_(activity) };
-  });
+  const activity = activityRecordFromParams_(p);
+  activity.id = newId_();
+  activity.createdBy = requiredText_(p.username, '작성자', 30);
+  activity.createdAt = activity.updatedAt = nowIso_();
+  withWriteLock_(function () { appendRecord_('activities', activity); });
+  return { success: true, activity: activityObject_(activity) };
 }
 
 function actionActivityUpdate_(p) {
   const id = requiredText_(p.id, '탐활', 80);
+  const fields = activityRecordFromParams_(p);
+  fields.updatedAt = nowIso_();
   return withWriteLock_(function () {
     const sheet = table_('activities');
     const row = tableRows_('activities').find(function (item) { return String(item.id) === id; });
-    if (!row) throw new Error('탐활 정보를 찾을 수 없어요.');
-    const fields = activityRecordFromParams_(p);
-    setByHeader_(sheet, row.__row, 'representative', fields.representative);
-    setByHeader_(sheet, row.__row, 'students', fields.students);
-    setByHeader_(sheet, row.__row, 'location', fields.location);
-    setByHeader_(sheet, row.__row, 'time', fields.time);
-    setByHeader_(sheet, row.__row, 'updatedAt', nowIso_());
-    return { success: true };
+    if (!row) throw new Error('탐활 정보를 찾을 수 없어요. 이미 삭제됐을 수 있어요.');
+    Object.keys(fields).forEach(function (field) { setByHeader_(sheet, row.__row, field, fields[field]); });
+    return { success: true, activity: activityObject_(Object.assign(row, fields)) };
   });
 }
 
@@ -1182,6 +1201,8 @@ function actionListDmConversation_(p) {
 }
 
 function actionSendDm_(p) {
+  // DM은 Supabase로 옮겼습니다. 새로고침하지 않은 옛 화면이 시트에 따로 저장하는 것을 막습니다.
+  if (dmBridgeConfig_()) throw new Error('DM이 새로워졌어요. 페이지를 새로고침한 뒤 다시 보내주세요.');
   const sender = requiredText_(p.username, '회원', 30);
   const recipientName = requiredText_(p.recipientUsername, '받는 사람', 30);
   const content = text_(p.content, MAX_DM_LENGTH);
@@ -1235,12 +1256,13 @@ function actionSaveProfileImage_(p) {
   if (profileImageUrl && !cloudinaryUrl_(profileImageUrl, userUploadFolder_('profile', member.username), 'image')) {
     throw new Error('본인 프로필용 Cloudinary 이미지 주소만 사용할 수 있어요.');
   }
-  return withWriteLock_(function () {
+  withWriteLock_(function () {
     const latest = findMember_(member.username);
     if (!latest) throw new Error('회원 정보를 찾을 수 없어요.');
     setByHeader_(table_('members'), latest.__row, 'profileImageUrl', profileImageUrl);
-    return { success: true, profileImageUrl: profileImageUrl };
   });
+  syncDmMember_(member.username);
+  return { success: true, profileImageUrl: profileImageUrl };
 }
 
 function postObject_(row) {
@@ -1254,8 +1276,15 @@ function postObject_(row) {
     fileUrl: String(row.fileUrl || ''),
     fileName: String(row.fileName || ''),
     likes: Number(row.likes || 0),
-    views: Number(row.views || 0)
+    views: Number(row.views || 0),
+    updatedAt: row.updatedAt || ''
   };
+}
+
+function findPost_(id) {
+  const post = tableRows_('posts').find(function (row) { return String(row.id) === id && !truthy_(row.deleted); });
+  if (!post) throw new Error('게시글을 찾을 수 없어요. 삭제됐을 수 있어요.');
+  return post;
 }
 
 function postSummaryObject_(row) {
@@ -1278,15 +1307,31 @@ function actionListPosts_() {
 }
 
 function actionGetPost_(p) {
-  const id = requiredText_(p.id, '게시글', 80);
-  return withWriteLock_(function () {
-    const sheet = table_('posts');
-    const row = tableRows_('posts').find(function (item) { return String(item.id) === id && !truthy_(item.deleted); });
-    if (!row) throw new Error('게시글을 찾을 수 없어요.');
-    const views = Number(row.views || 0) + 1;
-    setByHeader_(sheet, row.__row, 'views', views);
-    row.views = views;
-    return { success: true, post: postObject_(row) };
+  const row = findPost_(requiredText_(p.id, '게시글', 80));
+  row.views = Number(row.views || 0) + 1;
+  // 조회수 때문에 글 읽기가 다른 사람의 저장을 기다리지 않게, 바로 잠글 수 있을 때만 기록합니다.
+  const lock = LockService.getScriptLock();
+  if (lock.tryLock(300)) {
+    try {
+      setByHeader_(table_('posts'), row.__row, 'views', row.views);
+      SpreadsheetApp.flush();
+    } finally {
+      lock.releaseLock();
+    }
+  }
+  return { success: true, post: postObject_(row), comments: commentsForPost_(String(row.id)) };
+}
+
+function commentsForPost_(postId) {
+  return tableRows_('comments').filter(function (row) {
+    return String(row.postId) === postId && !truthy_(row.deleted);
+  }).sort(function (a, b) {
+    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+  }).map(function (row) {
+    return {
+      id: String(row.id), postId: String(row.postId), author: String(row.author),
+      content: String(row.content), createdAt: row.createdAt
+    };
   });
 }
 
@@ -1342,14 +1387,36 @@ function actionCreatePost_(p) {
   return { success: true, post: postObject_(post) };
 }
 
+function canManagePosts_(username) {
+  const member = findMember_(username);
+  const role = member ? normalizeRole_(member.role) : '';
+  return role === 'admin' || role === 'manager';
+}
+
 function actionDeletePost_(p) {
   const id = requiredText_(p.id, '게시글', 80);
   return withWriteLock_(function () {
-    const sheet = table_('posts');
-    const row = tableRows_('posts').find(function (item) { return String(item.id) === id && !truthy_(item.deleted); });
-    if (!row) throw new Error('게시글을 찾을 수 없어요.');
-    setByHeader_(sheet, row.__row, 'deleted', true);
+    const row = findPost_(id);
+    if (!sameName_(row.author, p.username) && !canManagePosts_(p.username)) {
+      throw new Error('이 게시글을 삭제할 권한이 없어요.');
+    }
+    setByHeader_(table_('posts'), row.__row, 'deleted', true);
     return { success: true };
+  });
+}
+
+function actionUpdatePost_(p) {
+  const id = requiredText_(p.id, '게시글', 80);
+  const title = requiredText_(p.title, '제목', MAX_POST_TITLE);
+  const content = requiredText_(p.content, '내용', MAX_POST_CONTENT);
+  return withWriteLock_(function () {
+    const row = findPost_(id);
+    if (!sameName_(row.author, p.username)) throw new Error('본인이 쓴 글만 수정할 수 있어요.');
+    const changes = { title: title, content: content, updatedAt: nowIso_() };
+    Object.keys(changes).forEach(function (field) {
+      setByHeader_(table_('posts'), row.__row, field, changes[field]);
+    });
+    return { success: true, post: postObject_(Object.assign(row, changes)) };
   });
 }
 
@@ -1359,10 +1426,9 @@ function actionLikePost_(p) {
   return withWriteLock_(function () {
     const post = tableRows_('posts').find(function (row) { return String(row.id) === id && !truthy_(row.deleted); });
     if (!post) throw new Error('게시글을 찾을 수 없어요.');
-    const likesSheet = table_('likes');
     const likes = tableRows_('likes');
     if (!likes.some(function (row) { return String(row.postId) === id && sameName_(row.username, username); })) {
-      appendRow_(likesSheet, [id, username, nowIso_()]);
+      appendRecord_('likes', { postId: id, username: username, createdAt: nowIso_() });
       const postSheet = table_('posts');
       setByHeader_(postSheet, post.__row, 'likes', Number(post.likes || 0) + 1);
       post.likes = Number(post.likes || 0) + 1;
@@ -1372,20 +1438,8 @@ function actionLikePost_(p) {
 }
 
 function actionListComments_(p) {
-  const postId = requiredText_(p.postId, '게시글', 80);
-  const postExists = tableRows_('posts').some(function (row) {
-    return String(row.id) === postId && !truthy_(row.deleted);
-  });
-  if (!postExists) throw new Error('게시글을 찾을 수 없어요.');
-  const comments = tableRows_('comments').filter(function (row) {
-    return String(row.postId) === postId && !truthy_(row.deleted);
-  }).sort(function (a, b) { return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(); });
-  return {
-    success: true,
-    comments: comments.map(function (row) {
-      return { id: String(row.id), postId: String(row.postId), author: String(row.author), content: String(row.content), createdAt: row.createdAt };
-    })
-  };
+  const post = findPost_(requiredText_(p.postId, '게시글', 80));
+  return { success: true, comments: commentsForPost_(String(post.id)) };
 }
 
 function actionAddComment_(p) {
@@ -1450,7 +1504,7 @@ function actionSetRole_(p) {
   const target = requiredText_(p.targetUsername, '대상 회원', 30);
   const role = String(p.newRole || '').trim();
   if (['user', 'manager', 'admin', 'teacher'].indexOf(role) < 0) throw new Error('올바르지 않은 권한이에요.');
-  return withWriteLock_(function () {
+  const result = withWriteLock_(function () {
     const member = findMember_(target);
     ensureNotProtectedMember_(member, p.actor);
     if (normalizeRole_(member.role) === 'admin' && role !== 'admin' &&
@@ -1460,16 +1514,22 @@ function actionSetRole_(p) {
     setByHeader_(table_('members'), member.__row, 'role', role);
     return { success: true };
   });
+  syncDmMember_(target);
+  return result;
 }
 
 function actionSetMuted_(p) {
   const target = requiredText_(p.targetUsername, '대상 회원', 30);
-  return withWriteLock_(function () {
+  withWriteLock_(function () {
     const member = findMember_(target);
     ensureNotProtectedMember_(member, p.actor);
     setByHeader_(table_('members'), member.__row, 'muted', truthy_(p.muted));
-    return { success: true };
   });
+  if (syncDmMember_(target)) return { success: true };
+  return {
+    success: true,
+    warning: '작성금지 설정은 저장했지만 DM에는 반영하지 못했어요. 잠시 후 해제와 설정을 다시 눌러주세요.'
+  };
 }
 
 function actionResetPassword_(p) {
@@ -1477,6 +1537,8 @@ function actionResetPassword_(p) {
   const temporaryPassword = randomPassword_();
   const salt = Utilities.getUuid() + Utilities.getUuid();
   const hash = passwordHash_(temporaryPassword, salt);
+  ensureNotProtectedMember_(findMember_(target), p.actor);
+  forgetLoginCredential_(target);
   withWriteLock_(function () {
     const member = findMember_(target);
     ensureNotProtectedMember_(member, p.actor);
@@ -1485,18 +1547,20 @@ function actionResetPassword_(p) {
     setByHeader_(sheet, member.__row, 'passwordHash', hash);
     clearLegacyPassword_(sheet, member.__row);
   });
+  saveLoginCredential_(target, temporaryPassword);
   return { success: true, message: '임시 비밀번호: ' + temporaryPassword + ' (로그인 후 즉시 변경해주세요.)' };
 }
 
 function actionKickUser_(p) {
   const target = requiredText_(p.targetUsername, '대상 회원', 30);
-  return withWriteLock_(function () {
+  const result = withWriteLock_(function () {
     const member = findMember_(target);
     ensureNotProtectedMember_(member, p.actor);
     if (normalizeRole_(member.role) === 'admin' &&
       tableRows_('members').filter(function (row) { return normalizeRole_(row.role) === 'admin'; }).length <= 1) {
       throw new Error('마지막 관리자는 탈퇴 처리할 수 없어요.');
     }
+    queueDmDelete_(member.username);
     deleteDmMessagesForMember_(member.username);
     tableRows_('devices').filter(function (row) {
       return sameName_(row.username, member.username);
@@ -1506,6 +1570,8 @@ function actionKickUser_(p) {
     table_('members').deleteRow(member.__row);
     return { success: true };
   });
+  flushDmDeletes_();
+  return result;
 }
 
 function fineObject_(row) {

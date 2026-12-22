@@ -12,80 +12,131 @@
 <style>html{visibility:hidden}</style>
 <title>탐활서 — 과학구리</title>
 <style>
-.activity-toolbar{display:flex;justify-content:flex-end;margin-bottom:16px;}
-.activity-toolbar[hidden]{display:none;}
+.activity-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px;}
+.activity-filters{display:flex;gap:6px;}
+.activity-page button{font-family:inherit;font-size:14px;white-space:nowrap;cursor:pointer;}
+.activity-page button:disabled{opacity:.55;cursor:default;}
+.activity-filters button{border:1px solid var(--line);border-radius:20px;padding:6px 14px;background:#fff;color:var(--muted);font-size:13px;font-weight:700;}
+.activity-filters button[aria-pressed="true"]{background:var(--navy);border-color:var(--navy);color:#fff;}
+.activity-primary{border:0;border-radius:9px;padding:9px 16px;background:var(--navy);color:#fff;font-weight:700;}
+.activity-secondary{border:0;border-radius:9px;padding:9px 14px;background:#eef1f8;color:var(--ink);font-weight:700;}
 .activity-form-panel,.activity-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:22px;margin-bottom:16px;}
-.activity-form-panel[hidden]{display:none;}
+.activity-form-panel{scroll-margin-top:calc(70px + env(safe-area-inset-top));}
+.activity-page [hidden]{display:none!important;}
 .activity-form-title{font-size:18px;font-weight:800;color:var(--navy2);margin:0 0 16px;}
-.activity-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
-.activity-field{display:flex;flex-direction:column;gap:6px;min-width:0;}
+.activity-form-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px 14px;}
+.activity-field{display:flex;flex-direction:column;gap:7px;min-width:0;border:0;padding:0;margin:0;}
 .activity-field.full{grid-column:1/-1;}
-.activity-field label,.activity-field-label{font-size:13px;font-weight:750;color:var(--navy2);}
-.activity-field input,.activity-field select{width:100%;border:1px solid var(--line);border-radius:9px;padding:10px 12px;background:#fff;color:var(--ink);font:inherit;}
-.activity-student-list{display:grid;gap:2px;max-height:220px;overflow-y:auto;border:1px solid var(--line);border-radius:9px;padding:8px 12px;}
-.activity-student-option{display:flex;align-items:center;gap:8px;min-height:32px;font-size:14px;}
-.activity-student-option input{width:auto;}
-.activity-hint,.activity-status{font-size:12px;color:var(--muted);}
-.activity-form-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;}
-.activity-form-actions button,.activity-toolbar button,.activity-actions button{border:0;border-radius:9px;padding:9px 14px;background:var(--navy);color:#fff;font:inherit;font-weight:700;cursor:pointer;}
-.activity-form-actions .activity-cancel{background:#eef1f8;color:var(--ink);}
-.activity-form-actions button:disabled,.activity-actions button:disabled{opacity:.55;cursor:default;}
-.activity-status{min-height:18px;margin:10px 0 0;}
+.activity-field>label,.activity-label{font-size:13px;font-weight:750;color:var(--navy2);padding:0;}
+.activity-field input[type="text"],.activity-field input[type="search"],.activity-field input[type="date"],.activity-field select{width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;padding:10px 12px;background:#fff;color:var(--ink);font:inherit;}
+.activity-options{display:flex;flex-wrap:wrap;gap:8px;}
+.activity-option{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:9px;padding:8px 12px;background:#fff;font-size:14px;cursor:pointer;}
+.activity-option:has(input:checked){border-color:var(--navy);background:#eef1f8;font-weight:700;}
+.activity-option:has(input:disabled){opacity:.5;cursor:default;}
+.activity-option input{accent-color:var(--navy);}
+.activity-hint{font-size:12px;color:var(--muted);}
+.activity-hint.warn{color:#9a5b00;}
+.activity-picker{border:1px solid var(--line);border-radius:9px;overflow:hidden;}
+.activity-picker-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 12px;background:#f7f8fc;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted);}
+.activity-picker-head button{border:0;background:none;color:var(--navy);font-size:12px;font-weight:750;padding:3px 0;}
+.activity-results{max-height:216px;overflow-y:auto;overscroll-behavior:contain;}
+.activity-result{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:14px;}
+.activity-result+.activity-result{border-top:1px solid #f0f2f8;}
+.activity-result span:first-child{flex:1;min-width:0;overflow-wrap:anywhere;}
+.activity-result small{color:var(--muted);margin-left:6px;}
+.activity-result button{flex:none;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);font-size:12px;font-weight:700;padding:5px 10px;}
+.activity-result button[aria-pressed="true"]{background:var(--navy);border-color:var(--navy);color:#fff;}
+.activity-chosen{display:grid;gap:8px;font-size:13px;}
+.activity-chosen-row{display:flex;gap:8px;align-items:flex-start;}
+.activity-chosen-row>b{flex:none;min-width:92px;padding-top:4px;color:var(--navy2);}
+.activity-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0;}
+.activity-chip{display:inline-flex;align-items:center;gap:5px;border-radius:20px;background:#eef1f8;padding:4px 6px 4px 11px;font-size:13px;}
+.activity-chip.lead{background:var(--yellow);font-weight:750;}
+.activity-chip button{border:0;border-radius:50%;width:20px;height:20px;min-height:0;padding:0;background:rgba(9,31,98,.1);color:var(--navy2);line-height:1;font-size:12px;}
+.activity-note-add{display:flex;gap:8px;}
+.activity-form-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px;}
+.activity-status{min-height:18px;margin:10px 0 0;font-size:13px;color:var(--muted);}
 .activity-status.error{color:#c23b3b;}
 .activity-list{display:grid;gap:12px;}
+.activity-card{margin:0;}
 .activity-card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;}
 .activity-title{margin:0;color:var(--navy2);font-size:17px;font-weight:850;}
-.activity-time{flex:none;padding:4px 9px;border-radius:20px;background:#eef1f8;color:var(--navy);font-size:12px;font-weight:750;}
-.activity-detail{margin:12px 0 0;display:grid;gap:7px;font-size:14px;}
-.activity-detail-row{display:flex;gap:8px;align-items:baseline;}
-.activity-detail-label{flex:none;color:var(--muted);font-size:12px;min-width:64px;}
-.activity-students{overflow-wrap:anywhere;}
+.activity-date{display:block;color:var(--muted);font-size:13px;font-weight:600;margin-bottom:2px;}
+.activity-tags{display:flex;flex-wrap:wrap;gap:5px;}
+.activity-tag{padding:3px 10px;border-radius:20px;background:#eef1f8;color:var(--navy);font-size:12px;font-weight:750;}
+.activity-tag.no{background:#fde3e3;color:#b3432b;}
+.activity-tag.yes{background:#e0f3ea;color:#1f6f4b;}
+.activity-tag.note{background:#fff8c9;color:#6b5600;}
+.activity-detail{margin:14px 0 0;display:grid;grid-template-columns:auto 1fr;gap:7px 14px;font-size:14px;}
+.activity-detail dt{color:var(--muted);font-size:12px;padding-top:2px;}
+.activity-detail dd{margin:0;overflow-wrap:anywhere;}
 .activity-meta{margin-top:12px;color:var(--muted);font-size:12px;}
 .activity-actions{display:flex;gap:8px;margin-top:14px;}
-.activity-actions .activity-delete{background:#fff0ef;color:#a52d2d;border:1px solid #f0c8c8;}
+.activity-actions .activity-delete{border:1px solid #f0c8c8;border-radius:9px;padding:8px 14px;background:#fff0ef;color:#a52d2d;font-weight:700;}
 .activity-empty,.activity-loading{padding:26px 8px;text-align:center;color:var(--muted);font-size:14px;}
-@media(max-width:600px){.activity-form-grid{grid-template-columns:1fr;}.activity-field.full{grid-column:auto;}.activity-form-panel,.activity-card{padding:17px;}.activity-card-head{flex-direction:column;}}
+@media(max-width:600px){.activity-form-grid{grid-template-columns:minmax(0,1fr);}.activity-form-panel,.activity-card{padding:17px;}.activity-card-head{flex-direction:column;}.activity-chosen-row{flex-direction:column;gap:4px;}.activity-field input,.activity-field select{font-size:16px!important;}}
 </style>
 </head>
 <body>
-<main class="bw-page">
+<main class="bw-page activity-page">
   <h1 class="bw-page-title">🧭 탐활서</h1>
-  <p class="bw-page-sub">탐구활동 신청 내용을 확인할 수 있어요.</p>
-  <div class="activity-toolbar" id="activity-toolbar" hidden>
-    <button id="activity-create" type="button">탐활 발급</button>
+  <p class="bw-page-sub">선생님이 발급한 탐구활동을 확인할 수 있어요.</p>
+  <div class="activity-toolbar">
+    <div class="activity-filters" id="activity-filters" role="group" aria-label="탐활 보기">
+      <button type="button" data-filter="all" aria-pressed="true">전체</button>
+      <button type="button" data-filter="today" aria-pressed="false">오늘</button>
+      <button type="button" data-filter="mine" aria-pressed="false">내 탐활</button>
+    </div>
+    <button class="activity-primary" id="activity-create" type="button" hidden>+ 탐활 발급</button>
   </div>
+  <p class="activity-hint" id="activity-admin-hint" hidden style="margin:-6px 0 16px">탐활서는 선생님 권한이 있는 계정만 발급할 수 있어요. 권한은 ‘우리 학교’에서 지정하세요.</p>
   <section class="activity-form-panel" id="activity-form-panel" hidden aria-labelledby="activity-form-title">
     <h2 class="activity-form-title" id="activity-form-title">탐활 발급</h2>
-    <form id="activity-form">
+    <form id="activity-form" novalidate>
       <div class="activity-form-grid">
         <div class="activity-field">
-          <label for="activity-representative">대표 학생</label>
-          <select id="activity-representative" required></select>
+          <label for="activity-date">날짜</label>
+          <input id="activity-date" type="date"/>
         </div>
         <div class="activity-field">
-          <label for="activity-time">탐활 시간</label>
-          <select id="activity-time" required>
-            <option value="">시간 선택</option>
-            <option value="1면학(7시 10분~8시 20분)">1면학 (7시 10분~8시 20분)</option>
-            <option value="2면학(8시 30분~9시 30분)">2면학 (8시 30분~9시 30분)</option>
-            <option value="3면학(9시 50분~11시 30분)">3면학 (9시 50분~11시 30분)</option>
-          </select>
+          <label for="activity-teacher">담당교사</label>
+          <select id="activity-teacher"></select>
         </div>
+        <fieldset class="activity-field full">
+          <legend class="activity-label" style="margin-bottom:7px">시간 <span class="activity-hint">여러 개 선택 가능</span></legend>
+          <div class="activity-options" id="activity-periods"></div>
+          <span class="activity-hint" id="activity-period-hint" aria-live="polite"></span>
+        </fieldset>
         <div class="activity-field full">
-          <span id="activity-students-label" class="activity-field-label">학생 목록</span>
-          <div class="activity-student-list" id="activity-students" role="group" aria-labelledby="activity-students-label"></div>
-          <span class="activity-hint">대표 학생은 학생 목록에 자동으로 포함됩니다.</span>
+          <label for="activity-search">인원</label>
+          <input id="activity-search" type="search" autocomplete="off" placeholder="이름, 학번(1301), 반(1-3)으로 검색"/>
+          <div class="activity-picker">
+            <div class="activity-picker-head"><span id="activity-result-count"></span><button id="activity-add-all" type="button" hidden></button></div>
+            <div class="activity-results" id="activity-results"></div>
+          </div>
+          <div class="activity-chosen" aria-live="polite">
+            <div class="activity-chosen-row"><b>대표 학생</b><div class="activity-chips" id="activity-lead"></div></div>
+            <div class="activity-chosen-row"><b id="activity-others-label">함께하는 학생</b><div class="activity-chips" id="activity-others"></div></div>
+          </div>
         </div>
         <div class="activity-field full">
           <label for="activity-location">탐활 장소</label>
-          <input id="activity-location" type="text" maxlength="120" required placeholder="예: 물리실험실"/>
+          <input id="activity-location" type="text" maxlength="120" autocomplete="off" placeholder="예: 물리실험실 2, Room 301"/>
         </div>
+        <fieldset class="activity-field full">
+          <legend class="activity-label" style="margin-bottom:7px">비고 <span class="activity-hint">해당하는 것을 모두 선택</span></legend>
+          <div class="activity-options" id="activity-notes"></div>
+          <div class="activity-note-add">
+            <input id="activity-note-input" type="text" maxlength="60" autocomplete="off" placeholder="직접 입력 (예: 담임 선생님 확인 필요)" aria-label="비고 직접 입력"/>
+            <button class="activity-secondary" id="activity-note-button" type="button" style="flex:none">+ 추가</button>
+          </div>
+        </fieldset>
       </div>
       <div class="activity-form-actions">
-        <button class="activity-cancel" id="activity-cancel" type="button">취소</button>
-        <button id="activity-submit" type="submit">발급</button>
+        <button class="activity-secondary" id="activity-cancel" type="button">취소</button>
+        <button class="activity-primary" id="activity-submit" type="submit">발급</button>
       </div>
-      <p class="activity-status" id="activity-status" aria-live="polite"></p>
+      <p class="activity-status" id="activity-status" role="status"></p>
     </form>
   </section>
   <div class="activity-list" id="activity-list" aria-live="polite">
@@ -98,193 +149,355 @@
 <script>
 (function(){
   const session = window.GwakuriAuth.getSession();
-  const canManage = !!session && (session.role === 'admin' || session.role === 'teacher');
-  const list = document.getElementById('activity-list');
-  const toolbar = document.getElementById('activity-toolbar');
-  const formPanel = document.getElementById('activity-form-panel');
-  const form = document.getElementById('activity-form');
-  const formTitle = document.getElementById('activity-form-title');
-  const submitButton = document.getElementById('activity-submit');
-  const status = document.getElementById('activity-status');
-  const representative = document.getElementById('activity-representative');
-  const students = document.getElementById('activity-students');
-  let editingId = '';
+  if(!session) return; // 로그인 화면은 common.js가 보여 줍니다.
 
-  function escapeHtml(value){
-    const element = document.createElement('div');
-    element.textContent = String(value == null ? '' : value);
-    return element.innerHTML;
+  const PERIODS = ['오후 1면학', '오후 2면학', '저녁 1면학', '저녁 2면학', '저녁 3면학'];
+  const NO_DEVICE_PERIOD = '저녁 3면학';
+  const DEVICE_NOTE = '3면학 전자기기 필요';
+  const BASIC_NOTES = [DEVICE_NOTE, '교외 활동'];
+  const MAX_STUDENTS = 100;
+
+  // 화면에서 버튼을 감추는 것과 별개로, 서버도 교사 권한을 다시 확인합니다.
+  const isTeacher = session.role === 'teacher';
+  const canDelete = isTeacher || session.role === 'admin';
+  const $ = id=>document.getElementById(id);
+  const list = $('activity-list');
+  const formPanel = $('activity-form-panel');
+  const form = $('activity-form');
+  const status = $('activity-status');
+
+  let activities = [];
+  let filter = 'all';
+  let members = null;   // 학생 명단
+  let teachers = [];
+  let draft = null;     // 작성 중인 탐활서
+
+  const escapeHtml = value=>String(value == null ? '' : value)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const same = (a, b)=>String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  const today = ()=>new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Seoul', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date());
+
+  function formatDay(value){
+    const date = new Date(value + 'T00:00:00');
+    return isNaN(date.getTime()) ? '날짜 미정' : date.toLocaleDateString('ko-KR', { year:'numeric', month:'long', day:'numeric', weekday:'short' });
   }
 
-  function escapeAttribute(value){
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
-      .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  async function call(action, params, fallback){
+    let result;
+    try{ result = await window.GwakuriAuth.call(action, params); }
+    catch(error){ throw new Error('연결에 실패했어요. 인터넷 연결을 확인하고 다시 시도해주세요.'); }
+    if(!result || !result.success) throw new Error(result && result.message || fallback);
+    return result;
   }
 
-  function formatDate(value){
-    const date = new Date(value);
-    return isNaN(date.getTime()) ? '' : date.toLocaleString('ko-KR', {
-      year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'
-    });
+  // ── 목록 ──────────────────────────────────────────────────────────
+  function isMine(activity){
+    return [activity.teacher, activity.createdBy].concat(activity.students).some(name=>same(name, session.username));
   }
 
-  function allStudents(roster){
-    return (roster.classes || []).reduce((all, item)=>all.concat(item.students || []), [])
-      .concat(roster.unassigned || [])
-      .sort((a, b)=>String(a.studentId || '').localeCompare(String(b.studentId || '')) ||
-        String(a.username || '').localeCompare(String(b.username || '')));
-  }
-
-  function fillStudentOptions(roster){
-    const members = allStudents(roster);
-    const options = members.map((student, index)=>
-      `<label class="activity-student-option" for="activity-student-${index}">
-        <input id="activity-student-${index}" type="checkbox" value="${escapeAttribute(student.username)}"/>
-        <span>${escapeHtml(student.username)}${student.studentId ? ' · ' + escapeHtml(student.studentId) : ''}</span>
-      </label>`
-    ).join('');
-    representative.innerHTML = `<option value="">대표 학생 선택</option>${members.map(student=>
-      `<option value="${escapeAttribute(student.username)}">${escapeHtml(student.username)}${student.studentId ? ' · ' + escapeHtml(student.studentId) : ''}</option>`
-    ).join('')}`;
-    students.innerHTML = options;
-    if(!options) students.innerHTML = '<span class="activity-hint">등록된 학생이 없어요.</span>';
-  }
-
-  function showForm(activity){
-    form.reset();
-    editingId = activity ? activity.id : '';
-    formTitle.textContent = activity ? '탐활 수정' : '탐활 발급';
-    submitButton.textContent = activity ? '수정' : '발급';
-    status.textContent = '';
-    status.className = 'activity-status';
-    if(activity){
-      representative.value = activity.representative;
-      students.querySelectorAll('input[type="checkbox"]').forEach(option=>{
-        option.checked = activity.students.some(name=>name === option.value);
-      });
-      document.getElementById('activity-location').value = activity.location;
-      document.getElementById('activity-time').value = activity.time;
-    }
-    formPanel.hidden = false;
-    formPanel.scrollIntoView({ behavior:'smooth', block:'start' });
-  }
-
-  function renderActivities(activities){
-    if(!activities.length){
-      list.innerHTML = '<p class="activity-empty">등록된 탐활이 없어요.</p>';
+  function renderList(){
+    const shown = activities.filter(activity=>
+      filter === 'today' ? activity.date === today() : filter === 'mine' ? isMine(activity) : true
+    ).sort((a, b)=>b.date.localeCompare(a.date) ||
+      PERIODS.indexOf(a.periods[0]) - PERIODS.indexOf(b.periods[0]) || String(b.createdAt).localeCompare(String(a.createdAt)));
+    if(!shown.length){
+      list.innerHTML = `<p class="activity-empty">${filter === 'today' ? '오늘 탐활이 없어요.' : filter === 'mine' ? '내 탐활이 없어요.' : '등록된 탐활이 없어요.'}</p>`;
       return;
     }
-    list.innerHTML = activities.map(activity=>{
-      const actions = canManage ? `<div class="activity-actions">
-        <button type="button" data-edit-activity="${escapeAttribute(activity.id)}">수정</button>
-        <button type="button" class="activity-delete" data-delete-activity="${escapeAttribute(activity.id)}">삭제</button>
-      </div>` : '';
+    list.innerHTML = shown.map(activity=>{
+      const others = activity.students.filter(name=>!same(name, activity.representative));
+      const night = activity.periods.includes(NO_DEVICE_PERIOD);
+      const allowed = activity.notes.includes(DEVICE_NOTE);
+      const notes = activity.notes.filter(note=>note !== DEVICE_NOTE);
+      const id = escapeHtml(activity.id);
       return `<article class="activity-card">
         <div class="activity-card-head">
-          <h2 class="activity-title">${escapeHtml(activity.representative)} 대표 탐활</h2>
-          <span class="activity-time">${escapeHtml(activity.time)}</span>
+          <h2 class="activity-title"><span class="activity-date">${escapeHtml(formatDay(activity.date))}</span>${escapeHtml(activity.representative)}${others.length ? ` 외 ${others.length}명` : ''}</h2>
+          <div class="activity-tags">${activity.periods.map(period=>`<span class="activity-tag">${escapeHtml(period)}</span>`).join('')}${
+            night ? `<span class="activity-tag ${allowed ? 'yes' : 'no'}">3면학 전자기기 ${allowed ? '허용' : '불가'}</span>` : ''}</div>
         </div>
-        <div class="activity-detail">
-          <div class="activity-detail-row"><span class="activity-detail-label">대표 학생</span><strong>${escapeHtml(activity.representative)}</strong></div>
-          <div class="activity-detail-row"><span class="activity-detail-label">학생 목록</span><span class="activity-students">${activity.students.map(escapeHtml).join(', ')}</span></div>
-          <div class="activity-detail-row"><span class="activity-detail-label">탐활 장소</span><span>${escapeHtml(activity.location)}</span></div>
-        </div>
-        <p class="activity-meta">발급: ${escapeHtml(activity.createdBy)} · ${escapeHtml(formatDate(activity.createdAt))}</p>
-        ${actions}
+        <dl class="activity-detail">
+          <dt>담당교사</dt><dd>${escapeHtml(activity.teacher || activity.createdBy)}</dd>
+          <dt>장소</dt><dd>${escapeHtml(activity.location)}</dd>
+          <dt>인원</dt><dd><strong>${escapeHtml(activity.representative)}</strong> (대표)${others.length ? ', ' + others.map(escapeHtml).join(', ') : ''}</dd>
+          ${notes.length ? `<dt>비고</dt><dd class="activity-tags">${notes.map(note=>`<span class="activity-tag note">${escapeHtml(note)}</span>`).join('')}</dd>` : ''}
+        </dl>
+        ${activity.teacher && !same(activity.teacher, activity.createdBy) ? `<p class="activity-meta">발급: ${escapeHtml(activity.createdBy)}</p>` : ''}
+        ${canDelete ? `<div class="activity-actions">${isTeacher ? `<button class="activity-secondary" type="button" data-edit="${id}">수정</button>` : ''}
+          <button class="activity-delete" type="button" data-delete="${id}">삭제</button></div>` : ''}
       </article>`;
     }).join('');
-    list.querySelectorAll('[data-edit-activity]').forEach(button=>{
-      button.addEventListener('click', ()=>{
-        const activity = activities.find(item=>item.id === button.dataset.editActivity);
-        if(activity) showForm(activity);
-      });
-    });
-    list.querySelectorAll('[data-delete-activity]').forEach(button=>{
-      button.addEventListener('click', async ()=>{
-        if(!confirm('이 탐활서를 삭제할까요?')) return;
-        button.disabled = true;
-        try{
-          const result = await window.GwakuriAuth.call('activityDelete', { id: button.dataset.deleteActivity });
-          if(!result.success) throw new Error(result.message || '탐활 삭제에 실패했어요.');
-          await load();
-        }catch(error){
-          alert(error.message || '탐활 삭제에 실패했어요.');
-          button.disabled = false;
-        }
-      });
-    });
   }
 
-  async function load(){
-    list.innerHTML = '<p class="activity-loading">탐활 목록을 불러오는 중...</p>';
+  async function loadActivities(){
     try{
-      const requests = [window.GwakuriAuth.call('activityList', {})];
-      if(canManage) requests.push(window.GwakuriAuth.call('listSchoolStudents', {}));
-      const results = await Promise.all(requests);
-      const activityResult = results[0];
-      if(!activityResult || !activityResult.success) throw new Error(activityResult && activityResult.message || '탐활 목록을 불러오지 못했어요.');
-      if(canManage){
-        const roster = results[1];
-        if(!roster || !roster.success) throw new Error(roster && roster.message || '학생 목록을 불러오지 못했어요.');
-        fillStudentOptions(roster);
-      }
-      renderActivities(activityResult.activities || []);
+      activities = (await call('activityList', {}, '탐활 목록을 불러오지 못했어요.')).activities;
+      renderList();
     }catch(error){
-      list.innerHTML = `<p class="activity-empty">${escapeHtml(error.message || '탐활 목록을 불러오지 못했어요.')}</p>`;
+      list.innerHTML = `<p class="activity-empty">${escapeHtml(error.message)}<br><button class="activity-secondary" type="button" data-reload="1" style="margin-top:12px">다시 불러오기</button></p>`;
     }
   }
 
-  if(canManage){
-    toolbar.hidden = false;
-    document.getElementById('activity-create').addEventListener('click', ()=>showForm(null));
-    document.getElementById('activity-cancel').addEventListener('click', ()=>{
-      formPanel.hidden = true;
-      editingId = '';
-      form.reset();
-    });
-    representative.addEventListener('change', ()=>{
-      const option = Array.from(students.querySelectorAll('input[type="checkbox"]'))
-        .find(item=>item.value === representative.value);
-      if(option) option.checked = true;
-    });
-    form.addEventListener('submit', async event=>{
-      event.preventDefault();
-      const studentNames = Array.from(students.querySelectorAll('input[type="checkbox"]:checked'))
-        .map(option=>option.value);
-      if(representative.value && !studentNames.includes(representative.value)) studentNames.push(representative.value);
-      if(!studentNames.length){
-        status.textContent = '학생 목록을 선택해주세요.';
-        status.className = 'activity-status error';
-        return;
-      }
-      submitButton.disabled = true;
-      status.textContent = editingId ? '수정 중...' : '발급 중...';
-      status.className = 'activity-status';
+  list.addEventListener('click', async event=>{
+    const button = event.target.closest('button');
+    if(!button) return;
+    if(button.dataset.reload){
+      list.innerHTML = '<p class="activity-loading">탐활 목록을 불러오는 중...</p>';
+      loadActivities();
+    }
+    if(button.dataset.edit) openForm(activities.find(item=>item.id === button.dataset.edit));
+    if(button.dataset.delete){
+      if(!confirm('이 탐활서를 삭제할까요?')) return;
+      button.disabled = true;
       try{
-        const payload = {
-          representative: representative.value,
-          students: JSON.stringify(studentNames),
-          location: document.getElementById('activity-location').value.trim(),
-          time: document.getElementById('activity-time').value
-        };
-        const result = await window.GwakuriAuth.call(editingId ? 'activityUpdate' : 'activityCreate',
-          editingId ? Object.assign({ id: editingId }, payload) : payload);
-        if(!result.success) throw new Error(result.message || '탐활 저장에 실패했어요.');
-        formPanel.hidden = true;
-        editingId = '';
-        form.reset();
-        await load();
+        await call('activityDelete', { id: button.dataset.delete }, '탐활서를 삭제하지 못했어요.');
+        activities = activities.filter(item=>item.id !== button.dataset.delete);
+        if(draft && draft.id === button.dataset.delete) closeForm();
+        renderList();
       }catch(error){
-        status.textContent = error.message || '탐활 저장에 실패했어요.';
-        status.className = 'activity-status error';
-      }finally{
-        submitButton.disabled = false;
+        alert(error.message);
+        button.disabled = false;
       }
-    });
+    }
+  });
+  $('activity-filters').addEventListener('click', event=>{
+    const button = event.target.closest('[data-filter]');
+    if(!button) return;
+    filter = button.dataset.filter;
+    $('activity-filters').querySelectorAll('button').forEach(item=>item.setAttribute('aria-pressed', String(item === button)));
+    renderList();
+  });
+
+  loadActivities();
+  $('activity-admin-hint').hidden = session.role !== 'admin';
+  if(!isTeacher) return;
+
+  // ── 발급·수정 (교사) ──────────────────────────────────────────────
+  $('activity-create').hidden = false;
+  let rosterError = '';
+
+  async function loadRoster(){
+    rosterError = '';
+    try{
+      const roster = await call('listSchoolStudents', {}, '학생 명단을 불러오지 못했어요.');
+      members = roster.classes.reduce((all, item)=>all.concat(item.students), []).concat(roster.unassigned)
+        .map(student=>({ name: student.username, studentId: student.studentId }));
+      teachers = roster.teachers.map(teacher=>teacher.username);
+    }catch(error){
+      rosterError = error.message;
+    }
+    if(draft){ renderTeachers(); renderResults(); }
   }
 
-  load();
+  function setStatus(text, isError){
+    status.textContent = text;
+    status.className = 'activity-status' + (isError ? ' error' : '');
+  }
+
+  function openForm(activity){
+    draft = {
+      id: activity ? activity.id : '',
+      periods: activity ? activity.periods.filter(period=>PERIODS.includes(period)) : [],
+      lead: activity ? activity.representative : '',
+      others: activity ? activity.students.filter(name=>!same(name, activity.representative)) : [],
+      teacher: activity ? activity.teacher || activity.createdBy : session.username,
+      notes: activity ? activity.notes.slice() : [],
+      noteOptions: BASIC_NOTES.concat(activity ? activity.notes.filter(note=>!BASIC_NOTES.includes(note)) : [])
+    };
+    $('activity-form-title').textContent = activity ? '탐활 수정' : '탐활 발급';
+    $('activity-submit').textContent = activity ? '수정 완료' : '발급';
+    $('activity-date').value = activity && activity.date || today();
+    $('activity-location').value = activity ? activity.location : '';
+    $('activity-search').value = '';
+    $('activity-note-input').value = '';
+    setStatus('');
+    renderTeachers(); renderPeriods(); renderNotes(); renderResults(); renderChosen();
+    formPanel.hidden = false;
+    formPanel.scrollIntoView({ behavior:'smooth', block:'start' });
+    if(!members) loadRoster();
+  }
+
+  function closeForm(){
+    draft = null;
+    formPanel.hidden = true;
+  }
+
+  function renderTeachers(){
+    const names = teachers.length ? teachers : [session.username];
+    $('activity-teacher').innerHTML = names.map(name=>
+      `<option value="${escapeHtml(name)}"${same(name, draft.teacher) ? ' selected' : ''}>${escapeHtml(name)}</option>`).join('');
+  }
+
+  function renderPeriods(){
+    $('activity-periods').innerHTML = PERIODS.map(period=>`<label class="activity-option">
+      <input type="checkbox" value="${period}"${draft.periods.includes(period) ? ' checked' : ''}/>${period}${period === NO_DEVICE_PERIOD ? ' 📵' : ''}</label>`).join('');
+    renderPeriodHint();
+  }
+
+  function renderPeriodHint(){
+    const hint = $('activity-period-hint');
+    const night = draft.periods.includes(NO_DEVICE_PERIOD);
+    const allowed = draft.notes.includes(DEVICE_NOTE);
+    hint.className = 'activity-hint' + (night && !allowed ? ' warn' : '');
+    hint.textContent = !night ? '저녁 3면학은 기본적으로 전자기기를 사용할 수 없어요.'
+      : allowed ? '3면학 전자기기 사용이 허용돼요.'
+        : `3면학은 전자기기 불가로 발급돼요. 필요하면 비고에서 ‘${DEVICE_NOTE}’를 선택하세요.`;
+  }
+
+  function renderNotes(){
+    const night = draft.periods.includes(NO_DEVICE_PERIOD);
+    $('activity-notes').innerHTML = draft.noteOptions.map(note=>{
+      const locked = note === DEVICE_NOTE && !night;
+      return `<label class="activity-option"><input type="checkbox" value="${escapeHtml(note)}"${draft.notes.includes(note) ? ' checked' : ''}${locked ? ' disabled' : ''}/>${escapeHtml(note)}</label>`;
+    }).join('');
+  }
+
+  // 이름 일부, 학번(하이픈 없이 써도 됨), '1-3' 또는 '1학년 3반'으로 찾습니다.
+  function searchMembers(){
+    const query = $('activity-search').value.trim().toLowerCase();
+    if(!query) return members;
+    const room = /^([1-3])\s*(?:-|학년)\s*([1-4])\s*반?$/.exec(query);
+    if(room) return members.filter(member=>new RegExp(`^\\d{4}-${room[1]}-${room[2]}-`).test(member.studentId));
+    const digits = /^[\d-]+$/.test(query) ? query.replace(/-/g, '') : '';
+    return members.filter(member=>member.name.toLowerCase().includes(query) ||
+      digits && member.studentId.replace(/-/g, '').includes(digits));
+  }
+
+  const isOther = name=>draft.others.some(item=>same(item, name));
+
+  function renderResults(){
+    const box = $('activity-results');
+    const addAll = $('activity-add-all');
+    addAll.hidden = true;
+    if(!members){
+      $('activity-result-count').textContent = rosterError ? '' : '학생 명단을 불러오는 중...';
+      box.innerHTML = rosterError ? `<p class="activity-empty">${escapeHtml(rosterError)}<br><button class="activity-secondary" type="button" data-roster="1" style="margin-top:10px">다시 불러오기</button></p>` : '';
+      return;
+    }
+    const found = searchMembers();
+    const searching = !!$('activity-search').value.trim();
+    const addable = found.filter(member=>!isOther(member.name) && !same(member.name, draft.lead));
+    $('activity-result-count').textContent = searching ? `검색 결과 ${found.length}명` : `전체 학생 ${found.length}명`;
+    addAll.hidden = !addable.length || !searching && found.length > MAX_STUDENTS;
+    addAll.textContent = `${searching ? '검색 결과' : '전체'} 모두 추가 (${addable.length}명)`;
+    box.innerHTML = found.length ? found.map(member=>{
+      const name = escapeHtml(member.name);
+      const lead = same(member.name, draft.lead);
+      const other = isOther(member.name);
+      return `<div class="activity-result"><span>${name}<small>${escapeHtml(member.studentId || '학번 미등록')}</small></span>
+        <button type="button" data-lead="${name}" aria-pressed="${lead}">대표</button>
+        <button type="button" data-other="${name}" aria-pressed="${other}"${lead ? ' disabled' : ''}>${other ? '추가됨' : '추가'}</button></div>`;
+    }).join('') : '<p class="activity-empty">찾는 학생이 없어요.</p>';
+  }
+
+  function renderChosen(){
+    const chip = (name, className, action)=>`<span class="activity-chip${className}">${escapeHtml(name)}<button type="button" data-${action}="${escapeHtml(name)}" aria-label="${escapeHtml(name)} 빼기">✕</button></span>`;
+    $('activity-lead').innerHTML = draft.lead ? chip(draft.lead, ' lead', 'unlead') : '<span class="activity-hint">위 명단에서 ‘대표’를 눌러 1명을 선택하세요.</span>';
+    $('activity-others-label').textContent = `함께하는 학생${draft.others.length ? ` ${draft.others.length}명` : ''}`;
+    $('activity-others').innerHTML = draft.others.length
+      ? draft.others.map(name=>chip(name, '', 'remove')).join('') : '<span class="activity-hint">없으면 비워 두세요.</span>';
+  }
+
+  function removeOther(name){ draft.others = draft.others.filter(item=>!same(item, name)); }
+
+  function updatePeople(){
+    const top = $('activity-results').scrollTop;
+    renderResults(); renderChosen();
+    $('activity-results').scrollTop = top;
+  }
+
+  function addNote(){
+    const input = $('activity-note-input');
+    const note = input.value.trim().replace(/\s+/g, ' ');
+    if(!note) return;
+    const existing = draft.noteOptions.find(item=>same(item, note));
+    if(existing === DEVICE_NOTE && !draft.periods.includes(NO_DEVICE_PERIOD)){
+      setStatus('‘3면학 전자기기 필요’는 저녁 3면학을 선택했을 때만 쓸 수 있어요.', true);
+      return;
+    }
+    if(!existing) draft.noteOptions.push(note);
+    if(!draft.notes.includes(existing || note)) draft.notes.push(existing || note);
+    input.value = '';
+    renderNotes(); renderPeriodHint();
+  }
+
+  $('activity-create').addEventListener('click', ()=>openForm(null));
+  $('activity-cancel').addEventListener('click', closeForm);
+  $('activity-search').addEventListener('input', ()=>{ if(members) renderResults(); });
+  $('activity-search').addEventListener('keydown', event=>{ if(event.key === 'Enter') event.preventDefault(); });
+  $('activity-note-button').addEventListener('click', addNote);
+  form.addEventListener('input', ()=>setStatus('')); // 고치기 시작하면 이전 오류 문구를 지웁니다.
+  $('activity-note-input').addEventListener('keydown', event=>{
+    if(event.key !== 'Enter') return;
+    event.preventDefault();
+    if(!event.isComposing) addNote();
+  });
+  $('activity-periods').addEventListener('change', ()=>{
+    draft.periods = Array.from($('activity-periods').querySelectorAll('input:checked'), input=>input.value);
+    if(!draft.periods.includes(NO_DEVICE_PERIOD)) draft.notes = draft.notes.filter(note=>note !== DEVICE_NOTE);
+    renderNotes(); renderPeriodHint();
+  });
+  $('activity-notes').addEventListener('change', ()=>{
+    draft.notes = Array.from($('activity-notes').querySelectorAll('input:checked'), input=>input.value);
+    renderPeriodHint();
+  });
+  form.addEventListener('click', event=>{
+    const button = event.target.closest('button');
+    if(!button || !draft) return;
+    const data = button.dataset;
+    if(data.roster){ rosterError = ''; renderResults(); loadRoster(); }
+    if(data.lead !== undefined){
+      const next = same(draft.lead, data.lead) ? '' : data.lead;
+      // 대표를 바꾸면 이전 대표는 함께하는 학생으로 남깁니다.
+      if(draft.lead && next) draft.others.push(draft.lead);
+      draft.lead = next;
+      removeOther(data.lead);
+      updatePeople();
+    }
+    if(data.other !== undefined){
+      if(isOther(data.other)) removeOther(data.other); else draft.others.push(data.other);
+      updatePeople();
+    }
+    if(data.unlead !== undefined){ draft.lead = ''; updatePeople(); }
+    if(data.remove !== undefined){ removeOther(data.remove); updatePeople(); }
+    if(button.id === 'activity-add-all'){
+      searchMembers().forEach(member=>{ if(!isOther(member.name) && !same(member.name, draft.lead)) draft.others.push(member.name); });
+      updatePeople();
+    }
+  });
+
+  form.addEventListener('submit', async event=>{
+    event.preventDefault();
+    addNote(); // 입력만 하고 ‘추가’를 누르지 않은 비고도 넣습니다.
+    const location = $('activity-location').value.trim();
+    const problem = !$('activity-date').value ? '날짜를 선택해주세요.'
+      : !draft.periods.length ? '시간을 하나 이상 선택해주세요.'
+        : !draft.lead ? '대표 학생을 선택해주세요.'
+          : draft.others.length >= MAX_STUDENTS ? `인원은 대표를 포함해 ${MAX_STUDENTS}명까지 선택할 수 있어요.`
+            : !location ? '탐활 장소를 입력해주세요.' : '';
+    if(problem){ setStatus(problem, true); return; }
+    const editing = draft;
+    const buttons = [$('activity-submit'), $('activity-cancel')];
+    buttons.forEach(button=>{ button.disabled = true; });
+    setStatus(editing.id ? '수정하는 중...' : '발급하는 중...');
+    try{
+      const result = await call(editing.id ? 'activityUpdate' : 'activityCreate', {
+        id: editing.id, date: $('activity-date').value, periods: JSON.stringify(editing.periods),
+        representative: editing.lead, students: JSON.stringify(editing.others),
+        teacher: $('activity-teacher').value, location: location, notes: JSON.stringify(editing.notes)
+      }, '탐활서를 저장하지 못했어요.');
+      activities = activities.filter(item=>item.id !== result.activity.id).concat(result.activity);
+      closeForm();
+      renderList();
+    }catch(error){
+      setStatus(error.message, true);
+    }finally{
+      buttons.forEach(button=>{ button.disabled = false; });
+    }
+  });
+
+  loadRoster();
 })();
 </script>
 </body>
