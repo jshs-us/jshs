@@ -337,6 +337,7 @@ body{
   }
 
   function revealPage(){
+    if(session && window.GwakuriLoader) window.GwakuriLoader.welcome(); // 방금 로그인했다면 원자가 퍼지며 사라집니다.
     document.documentElement.style.visibility = 'visible';
   }
 
@@ -461,7 +462,7 @@ body{
     verifyBtn.addEventListener('click', async ()=>{
       const email = emailEl.value.trim(), code = codeEl.value.trim();
       if(code.length !== 6){ say('인증번호 6자리를 입력해주세요.', 'err'); return; }
-      verifyBtn.disabled = true;
+      verifyBtn.disabled = true; say('인증번호를 확인하는 중...');
       try{
         const r = await authCall('verifyEmailCode', { purpose:'signup', email, code, username: userEl.value.trim() });
         if(r.success){
@@ -472,7 +473,10 @@ body{
       verifyBtn.disabled = false;
     });
 
+    const stage = window.GwakuriLoader && window.GwakuriLoader.stage(wrap); // 기다리는 동안 보일 원자 화면 (loader.js)
+
     async function submit(){
+      if(submitBtn.disabled) return;
       const u = userEl.value.trim(), p = passEl.value;
       if(!u || !p){ say('아이디와 비밀번호를 모두 입력해주세요.', 'err'); return; }
       if(mode==='signup' && p.length < 8){ say('비밀번호는 8자 이상 입력해주세요.', 'err'); return; }
@@ -486,7 +490,8 @@ body{
         return;
       }
       submitBtn.disabled = true;
-      say('처리 중...');
+      if(stage){ say(''); stage.start(mode==='login' ? '로그인을 확인하고 있어요' : '가입을 처리하고 있어요'); }
+      else say('처리 중...');
       try{
         const action = mode==='login' ? 'login' : 'signup';
         const payload = { username:u, password:p };
@@ -496,7 +501,9 @@ body{
           payload.studentId = studentIdEl.value.trim();
         }
         const fast = action==='login' ? await callFastLogin({ username:u, password:p }, 5000) : null;
+        if(!fast && action==='login' && stage) stage.say('조금 더 걸리고 있어요');
         const r = fast || await authCall(action, payload);
+        if(stage && !(r.success && action==='login')) await stage.stop();
         if(r.success){
           if(action==='signup'){
             say(r.message||'가입되었습니다. 로그인해주세요.', 'ok');
@@ -518,6 +525,7 @@ body{
             if(r.ticket) sessionStore.setItem('gwakuriTicket', JSON.stringify({
               hash:r.ticket, owner:String(r.username).trim().toLowerCase(), at:Date.now()
             }));
+            if(stage) stage.success();
             location.reload();
             return;
           }
@@ -525,6 +533,7 @@ body{
           say(r.message || '처리에 실패했어요.', 'err');
         }
       }catch(e){
+        if(stage) await stage.stop();
         say('연결 실패. 잠시 후 다시 시도해주세요.', 'err');
       }
       submitBtn.disabled = false;
@@ -542,7 +551,7 @@ body{
   const THRESHOLD = 50; // 이만큼 당겨야 새로고침 실행 (px)
   let startY = 0;
   let pulling = false;
-  let indicator = null;
+  let indicator = null, label = null, atom = null;
 
   function scrollTop() {
     return document.scrollingElement ? document.scrollingElement.scrollTop : window.scrollY;
@@ -551,11 +560,19 @@ body{
   function ensureIndicator() {
     if (indicator) return indicator;
     indicator = document.createElement('div');
-    indicator.textContent = '↓ 당겨서 새로고침';
+    label = document.createElement('span');
+    label.textContent = '↓ 당겨서 새로고침';
+    if (window.GwakuriLoader) {
+      // 당긴 만큼 전자가 안쪽 껍질부터 채워지고, 29개가 다 차면 새로고침할 수 있습니다.
+      atom = window.GwakuriLoader.atom({ size: 40, dark: true });
+      window.GwakuriLoader.fill(atom, 0);
+      indicator.appendChild(atom);
+    }
+    indicator.appendChild(label);
     indicator.style.cssText = [
       'position:fixed', 'top:0', 'left:0', 'right:0', 'z-index:99999',
       'display:flex', 'align-items:center', 'justify-content:center',
-      'height:0', 'overflow:hidden',
+      'height:0', 'overflow:hidden', 'gap:10px',
       'font-size:13px', 'font-weight:700', 'color:#fff',
       'background:var(--navy,#0b1f4d)',
       'padding-top:env(safe-area-inset-top)',
@@ -580,7 +597,8 @@ body{
     if (dy <= 0) { ind.style.height = '0px'; return; }
     const h = Math.min(dy * 0.5, 90);
     ind.style.height = h + 'px';
-    ind.textContent = h >= THRESHOLD ? '↑ 놓으면 새로고침' : '↓ 당겨서 새로고침';
+    label.textContent = h >= THRESHOLD ? '↑ 놓으면 새로고침' : '↓ 당겨서 새로고침';
+    if (atom) window.GwakuriLoader.fill(atom, h / THRESHOLD);
   }, { passive: true });
 
   document.addEventListener('touchend', () => {
@@ -589,7 +607,7 @@ body{
     if (!indicator) return;
     const h = parseInt(indicator.style.height || '0', 10);
     if (h >= THRESHOLD) {
-      indicator.textContent = '새로고침 중...';
+      label.textContent = '새로고침 중';
       location.reload();
     } else {
       indicator.style.height = '0px';

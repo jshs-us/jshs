@@ -145,6 +145,7 @@
 </main>
 <script src="config.js"></script>
 <script src="native-bridge.js"></script>
+<script src="loader.js"></script>
 <script src="common.js"></script>
 <script src="vendor/supabase.js"></script>
 <script src="api.js"></script>
@@ -249,6 +250,7 @@
     if(button.dataset.delete){
       if(!confirm('이 탐활서를 삭제할까요?')) return;
       button.disabled = true;
+      window.GwakuriLoader.button(button, true);
       try{
         await rpc('activity_delete', { p_id: button.dataset.delete });
         activities = activities.filter(item=>item.id !== button.dataset.delete);
@@ -257,6 +259,7 @@
       }catch(error){
         alert(error.message);
         button.disabled = false;
+        window.GwakuriLoader.button(button, false);
       }
     }
   });

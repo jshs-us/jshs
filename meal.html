@@ -91,12 +91,12 @@
 
   <div class="meal-nav">
     <button class="meal-arrow" id="meal-prev" aria-label="이전 날">‹</button>
-    <span class="meal-current" id="meal-current">불러오는 중...</span>
+    <span class="meal-current" id="meal-current"></span>
     <button class="meal-arrow" id="meal-next" aria-label="다음 날">›</button>
   </div>
   <button class="meal-today-btn" id="meal-today">오늘로 이동</button>
 
-  <div id="meal-body"><div class="meal-loading">불러오는 중...</div></div>
+  <div id="meal-body"><div class="meal-loading">급식을 불러오는 중...</div></div>
 
   <p style="margin-top:20px;font-size:13px;color:var(--muted);">
     ※ 급식 정보 수정은
@@ -107,6 +107,7 @@
 
 <script src="config.js"></script>
 <script src="native-bridge.js"></script>
+<script src="loader.js"></script>
 <script src="common.js"></script>
 <script>
 const SHEET_ID = "1HZv8yXIzpJppLV6F7zPOhlquw3Ywv_JN45MbHyXhvaQ";

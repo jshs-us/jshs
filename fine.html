@@ -109,6 +109,7 @@
 
 <script src="config.js"></script>
 <script src="native-bridge.js"></script>
+<script src="loader.js"></script>
 <script src="common.js"></script>
 <script>
 (function(){
@@ -328,6 +329,7 @@ function bindAdmin(){
       const id=btn.dataset.id, status=btn.dataset.status;
       const msgEl=document.getElementById(`fn-amsg-${id}`);
       btn.disabled=true;
+      msgEl.textContent="처리하는 중...";msgEl.className="msg";
       try{
         const r=await call("fineUpdateStatus",{actor:S.user,id,status});
         if(r.success){ await load(); }
