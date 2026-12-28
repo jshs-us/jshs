@@ -3,7 +3,7 @@
 웹사이트: <https://jshs-us.github.io/jshs/>
 
 ## 버전
-`jshs-us v2.1.0 [회원 서버 이전]`
+`jshs-us v2.1.1 [앱 웹 화면 통일]`
 
 ## 주요 기능
 - 과제 및 최근 과제 미리보기

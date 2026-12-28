@@ -24,6 +24,7 @@ body{
   line-height:1.65;
   padding-top:58px;
   min-height:100vh;
+  min-width:0;
 }
 
 /* ── TOP NAV ── */
@@ -37,6 +38,7 @@ body{
 }
 .bw-nav-inner{
   width:100%;max-width:1100px;margin:0 auto;
+  min-width:0;
   padding:0 22px;
   display:flex;align-items:center;justify-content:space-between;
 }
@@ -183,8 +185,12 @@ body{
 @media(max-width:680px){
   .bw-page{padding:28px 14px 50px;}
   .bw-authgate{padding:12px;}
-  .bw-authbox{padding:28px 20px 22px;}
-  .bw-authbox input{font-size:16px;}
+  .bw-authbox{padding:24px 20px 18px;}
+  .bw-authlogo{width:48px;height:48px;margin-bottom:8px;}
+  .bw-authsub{margin-bottom:16px;}
+  .bw-authbox input{padding:11px 13px;font-size:16px;}
+  .bw-password-row input{padding-right:52px;}
+  .bw-mini{padding-left:10px;padding-right:10px;}
 }
 `;
   const s=document.createElement('style');s.textContent=STYLE;
@@ -362,7 +368,7 @@ body{
           </div>
           <input id="bw-student-id" type="text" maxlength="11" placeholder="학번 (예: 2026-1-2-03)" autocomplete="off" inputmode="numeric"/>
           <div class="bw-emailrow">
-            <input id="bw-ae" type="email" placeholder="이메일" autocomplete="email"/>
+            <input id="bw-ae" type="email" maxlength="120" placeholder="학교 이메일 (@ai.jne.kr)" autocomplete="email"/>
             <button type="button" class="bw-mini" id="bw-send">인증번호 받기</button>
           </div>
           <div class="bw-emailrow" id="bw-coderow" style="display:none">
@@ -411,6 +417,13 @@ body{
       setPasswordVisibility(passConfirmEl, passConfirmToggle, passConfirmEl.type === 'password');
     });
 
+    // 서버에 보내기 전에 입력을 확인합니다. 잘못된 칸이 있으면 알려 줄 문구를, 없으면 ''를 돌려줍니다.
+    function signupProblem(){
+      if(!/^[가-힣A-Za-z0-9._ -]{2,30}$/.test(userEl.value.trim())) return '아이디는 한글, 영문, 숫자, 공백, ., _, -를 사용해 2~30자로 입력해주세요.';
+      if(!/^[^\s@]+@ai\.jne\.kr$/i.test(emailEl.value.trim())) return '학교 이메일 주소(@ai.jne.kr)를 확인해주세요.';
+      return '';
+    }
+
     tabs.forEach(tab=>{
       tab.addEventListener('click', ()=>{
         mode = tab.dataset.m;
@@ -431,7 +444,7 @@ body{
 
     sendBtn.addEventListener('click', async ()=>{
       const email = emailEl.value.trim();
-      if(!email){ say('이메일을 입력해주세요.', 'err'); return; }
+      if(signupProblem()){ say(signupProblem(), 'err'); return; }
       sendBtn.disabled = true; say('인증번호를 보내는 중...');
       try{
         const r = await authCall('requestEmailCode', { purpose:'signup', email, username: userEl.value.trim() });
@@ -467,6 +480,7 @@ body{
         say('학번 형식은 2026-1-2-03처럼 입력해주세요. (1~3학년, 1~4반)', 'err');
         return;
       }
+      if(mode==='signup' && signupProblem()){ say(signupProblem(), 'err'); return; }
       if(mode==='signup' && (!emailProof || emailEl.value.trim().toLowerCase() !== verifiedEmail)){
         say('이메일 인증을 먼저 완료해주세요.', 'err');
         return;
