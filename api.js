@@ -1,7 +1,6 @@
 // 과학구리 데이터 연결 (웹·앱 공용)
 //
-// 게시판·탐활서·학생 명단·DM은 Apps Script를 거치지 않고 Supabase에서 바로 읽고 씁니다.
-// 로그인은 기존 과학구리 로그인(GwakuriAuth)을 그대로 쓰며, 로그인할 때 함께 받은 1회용 토큰을
+// 게시판·탐활서·학생 명단·DM을 Supabase에서 바로 읽고 씁니다. 과학구리에 로그인할 때 함께 받은 1회용 토큰을
 // Supabase 세션으로 바꿉니다. 권한 검사는 모두 서버(DB 함수)에서 합니다.
 (function () {
   const auth = window.GwakuriAuth;
@@ -107,13 +106,12 @@
       renewHandlers.forEach(handler => handler());
       return rpc(name, params, true);
     }
-    const failure = new Error(
+    throw new Error(
       expired ? '연결이 만료됐어요. 페이지를 새로고침해주세요.'
+        : error.message === 'DM_PEER_NOT_FOUND' ? '대화 상대 회원을 찾을 수 없어요.'
         : error.code === 'P0001' ? error.message
           : status ? '서버에서 요청을 처리하지 못했어요. 잠시 후 다시 시도해주세요.' : OFFLINE_MESSAGE
     );
-    failure.code = error.message === 'DM_PEER_NOT_FOUND' ? 'PEER' : '';
-    throw failure;
   }
 
   /** 새 글·메시지의 고유 번호. 같은 번호로 다시 보내도 서버에는 하나만 저장됩니다. */

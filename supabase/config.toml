@@ -3,6 +3,9 @@ project_id = "mjmcmadmsqdirdqhtlks"
 [functions.dm-bridge]
 verify_jwt = false
 
+[functions.member]
+verify_jwt = false
+
 [functions.member-login]
 verify_jwt = false
 

@@ -293,25 +293,13 @@
       infoBox.innerHTML = `
         <div class="mp-info-row"><span>아이디</span><b>${escH(r.username)}</b></div>
         <div class="mp-info-row"><span>학번 / 학급</span><b>${escH(r.studentId || '미등록')}</b></div>
-        <div class="mp-info-row"><span>이메일</span><b id="mp-email">불러오는 중...</b></div>
+        <div class="mp-info-row"><span>이메일</span><b>${escH(r.email || '미등록')}</b></div>
         <div class="mp-info-row"><span>권한</span><span>${rb}${mb}</span></div>
         <div class="mp-info-row"><span>작성한 글</span><b>${r.postCount}개</b></div>
         <div class="mp-info-row"><span>댓글</span><b>${r.commentCount}개</b></div>`;
-      loadEmail();
     }catch(e){
       infoBox.innerHTML = '<div class="mp-empty">정보를 불러오지 못했어요.</div>';
     }
-  }
-
-  // 이메일은 회원 시트에만 있어서 따로 불러옵니다.
-  async function loadEmail(){
-    let text = '불러오지 못했어요.';
-    try{
-      const r = await window.GwakuriAuth.call('getMyInfo', {});
-      if(r && r.success) text = r.email || '미등록';
-    }catch(e){}
-    const target = document.getElementById('mp-email');
-    if(target) target.textContent = text;
   }
 
   studentIdForm.addEventListener('submit', async event=>{

@@ -21,20 +21,6 @@
     });
   }
 
-  // 상대가 아직 DM을 연 적이 없으면 계정을 준비한 뒤 한 번 더 시도합니다.
-  async function withPeer(peer, task) {
-    try {
-      return await task();
-    } catch (error) {
-      if (error.code !== 'PEER') throw error;
-      const prepared = await window.GwakuriAuth.call('ensureDmPeer', { peerUsername: peer });
-      if (!prepared || !prepared.success) {
-        throw new Error(prepared && prepared.message || '대화 상대 회원을 찾을 수 없어요.');
-      }
-      return task();
-    }
-  }
-
   const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
   function toMessage(row, fromMe) {
@@ -161,9 +147,9 @@
 
     /** before를 주면 그 메시지보다 오래된 메시지를 읽습니다. */
     async history(peer, before) {
-      const result = await withPeer(peer, () => rpc('dm_history', Object.assign(
+      const result = await rpc('dm_history', Object.assign(
         { p_peer: peer }, before ? { p_before_at: before.createdAt, p_before_id: before.id } : {}
-      )));
+      ));
       return {
         peer: result.peer, hasMore: result.has_more, archived: !!result.archived, peerReadAt: result.peer_read_at || '',
         messages: result.messages.map(row => toMessage(row, row.from_me))
@@ -197,10 +183,10 @@
 
     /** id는 화면이 만든 UUID입니다. 같은 id로 다시 보내도 메시지는 하나만 저장됩니다. */
     async send(peer, message) {
-      const row = await withPeer(peer, () => rpc('dm_send', Object.assign({
+      const row = await rpc('dm_send', Object.assign({
         p_id: message.id, p_peer: peer, p_content: message.content,
         p_file_url: message.fileUrl || null, p_file_name: message.fileName || null
-      }, message.reply ? { p_reply_to: message.reply.id } : {})));
+      }, message.reply ? { p_reply_to: message.reply.id } : {}));
       return { peer: row.recipient, message: toMessage(row, true) };
     }
   };

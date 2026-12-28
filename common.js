@@ -191,8 +191,8 @@ body{
   document.head.insertBefore(s,document.head.firstChild);
 
   // ── AUTH (앱 전체 로그인) ─────────────────────────────────────
-  // Apps Script 배포 주소는 config.js 한 곳에서만 관리합니다.
-  const AUTH_SCRIPT_URL = (window.APP_CONFIG && window.APP_CONFIG.SCRIPT_URL) || "";
+  // 로그인·가입·회원 정보는 Supabase의 member 함수가 처리합니다. (supabase/functions/member)
+  const MEMBER_URL = ((window.APP_CONFIG && window.APP_CONFIG.SUPABASE_URL) || "") + "/functions/v1/member";
   const SESSION_KEY = "gwakuriSession";
   // 앱(Capacitor 네이티브)에서는 완전히 껐다 켜도 로그인이 유지되도록 localStorage를 쓰고,
   // 웹사이트(브라우저)에서는 기존처럼 탭/창을 닫으면 로그아웃되도록 sessionStorage를 씁니다.
@@ -202,35 +202,26 @@ body{
   const sessionStore = isNativeApp ? window.localStorage : window.sessionStorage;
 
   // 로그인 후에는 모든 요청에 로그인 토큰(authToken)이 자동으로 붙어요.
-  // (서버는 토큰이 없거나 만료/위조면 거부하고, actor/author 같은 값도 토큰 주인으로 덮어써요)
+  // (서버는 토큰이 없거나 만료/위조면 거부하고, 토큰 주인의 정보만 바꿔요)
   function authCall(action, params){
     const body = Object.assign({ action }, params || {});
     const sess = getSession();
     if (sess && sess.token && !body.authToken) body.authToken = sess.token;
-    return fetch(AUTH_SCRIPT_URL, { method: "POST", body: new URLSearchParams(body) })
-      .then(r => r.json())
-      .then(r => {
-        // 토큰이 만료됐거나 서버에서 무효 처리된 경우 → 로그인 화면으로
-        if (r && r.code === 'AUTH' && getSession()) {
-          clearSession();
-          location.reload();
-        }
-        return r;
-      });
+    return sendToMember(body, 30000).then(r => {
+      // 토큰이 만료됐거나 서버에서 무효 처리된 경우 → 로그인 화면으로
+      if (r && r.code === 'AUTH' && getSession()) {
+        clearSession();
+        location.reload();
+      }
+      return r;
+    });
   }
-  // ── 빠른 로그인 ──
-  // 비밀번호 확인을 Supabase에서 먼저 하고, 안 되면(첫 로그인, 비밀번호 오류, 연결 실패 등)
-  // null을 돌려줘 기존 Apps Script 로그인으로 확인합니다.
-  function callFastLogin(body, timeoutMs){
-    const base = window.APP_CONFIG && window.APP_CONFIG.SUPABASE_URL;
-    if (!base) return Promise.resolve(null);
+  function sendToMember(body, timeoutMs){
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     // 헤더를 붙이지 않으면 브라우저의 사전 확인 요청(preflight)이 생략되어 왕복이 한 번 줄어듭니다.
-    return fetch(base + '/functions/v1/member-login', {
-      method: 'POST', body: JSON.stringify(body), signal: controller.signal
-    }).then(r => r.json()).then(r => (r && r.success ? r : null)).catch(() => null)
-      .finally(() => clearTimeout(timer));
+    return fetch(MEMBER_URL, { method: 'POST', body: JSON.stringify(body), signal: controller.signal })
+      .then(r => r.json()).finally(() => clearTimeout(timer));
   }
   function getSession(){
     try{
@@ -251,7 +242,7 @@ body{
     if (sess && sess.token) {
       Promise.race([
         Promise.all([
-          fetch(AUTH_SCRIPT_URL, { method: "POST", body: new URLSearchParams({ action: 'logout', authToken: sess.token }) }),
+          sendToMember({ action: 'logout', authToken: sess.token }, 5000),
           window.GwakuriApi && window.GwakuriApi.leave(),       // 접속 중 표시를 바로 끕니다.
           window.GwakuriNotify && window.GwakuriNotify.release() // 로그아웃한 기기로 DM 알림이 오지 않게 합니다.
         ]),
@@ -297,19 +288,6 @@ body{
   문의·제안: <a href="board.html">게시판에 글 남기기</a>
 </footer>`;
   document.body.insertAdjacentHTML('beforeend',FOOT);
-
-  // 빠른 로그인 직후 한 번, 회원 탭의 최신 권한과 프로필을 다시 확인합니다.
-  if(session && session.verifyInfo){
-    authCall('getMyInfo', {}).then(result=>{
-      const latest = getSession();
-      if(!result || !result.success || !latest) return;
-      delete latest.verifyInfo;
-      latest.role = result.role || 'user';
-      latest.muted = !!result.muted;
-      latest.profileImageUrl = result.profileImageUrl || '';
-      setSession(latest);
-    }).catch(()=>{});
-  }
 
   // Hamburger
   document.getElementById('bw-hbg').addEventListener('click',()=>{
@@ -504,9 +482,7 @@ body{
           payload.emailProof = emailProof;
           payload.studentId = studentIdEl.value.trim();
         }
-        const fast = action==='login' ? await callFastLogin({ username:u, password:p }, 5000) : null;
-        if(!fast && action==='login' && stage) stage.say('조금 더 걸리고 있어요');
-        const r = fast || await authCall(action, payload);
+        const r = await authCall(action, payload);
         if(stage && !(r.success && action==='login')) await stage.stop();
         if(r.success){
           if(action==='signup'){
@@ -522,7 +498,7 @@ body{
           } else {
             setSession({
               username:r.username, role:r.role||'user', muted:!!r.muted, token:r.token||'', ts:Date.now(),
-              profileImageUrl:r.profileImageUrl||'', profileLoaded:true, verifyInfo:!!fast
+              profileImageUrl:r.profileImageUrl||'', profileLoaded:true
             });
             // 게시판·DM 연결용 1회용 토큰 (api.js가 다음 화면에서 사용)
             sessionStore.removeItem('gwakuriTicket');
@@ -544,7 +520,7 @@ body{
     }
     submitBtn.addEventListener('click', submit);
     // 아이디를 입력하는 동안 로그인 서버를 미리 깨워 둡니다.
-    userEl.addEventListener('focus', ()=>{ callFastLogin({}, 5000); }, { once:true });
+    userEl.addEventListener('focus', ()=>{ sendToMember({}, 5000).catch(()=>{}); }, { once:true });
     passEl.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
     passConfirmEl.addEventListener('keydown', e=>{ if(e.key==='Enter') submit(); });
     userEl.addEventListener('keydown', e=>{ if(e.key==='Enter') passEl.focus(); });

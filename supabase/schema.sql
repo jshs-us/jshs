@@ -1,12 +1,12 @@
--- 과학구리 Supabase 스키마 (빠른 로그인·DM·게시판·탐활서·학생 명단)
+-- 과학구리 Supabase 스키마 (회원·로그인·DM·게시판·탐활서·이스터에그)
 --
 -- Supabase SQL Editor에서 이 파일 전체를 한 번 실행하세요.
 -- 이전 버전의 schema.sql을 이미 실행한 프로젝트에서도, 여러 번 다시 실행해도 안전합니다.
 --
 -- 구조
---   회원·비밀번호의 원본은 계속 Google Sheets(Apps Script)이고, DM·게시판·탐활서의 원본은 여기입니다.
---   Apps Script가 로그인된 회원을 확인하면 Edge Function(dm-bridge)이 그 회원의
---   Supabase 세션을 만들어 주고, 이후 DM은 브라우저/앱이 Supabase와 직접 통신합니다.
+--   회원·비밀번호·DM·게시판·탐활서의 원본은 모두 여기입니다. 가입·로그인·회원 관리는 Edge Function(member)이,
+--   DM·게시판·탐활서는 브라우저/앱이 아래 DB 함수로 직접 처리합니다.
+--   Google Apps Script는 인증 메일 발송, 오래된 DM 보관, 회원 명단 백업만 맡습니다.
 --   새 메시지는 트리거가 받는 사람과 보낸 사람의 개인 채널(dm:<user id>)로 방송합니다.
 
 -- ── 1. 테이블 ────────────────────────────────────────────────────────
@@ -20,7 +20,7 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now()
 );
 
--- managed: dm-bridge가 만든 회원만 true. 이 값이 true인 회원만 DM을 쓸 수 있습니다.
+-- managed: member 함수가 만든 회원만 true. 이 값이 true인 회원만 DM을 쓸 수 있습니다.
 alter table public.profiles add column if not exists managed boolean not null default false;
 alter table public.profiles add column if not exists muted boolean not null default false;
 alter table public.profiles add column if not exists upload_cloud text;
@@ -28,7 +28,7 @@ alter table public.profiles add column if not exists upload_folder text;
 alter table public.profiles add column if not exists board_cloud text;
 alter table public.profiles add column if not exists founder boolean not null default false;
 
--- 학번·권한은 시트의 사본이라 시트와 다른 규칙으로 막지 않습니다. (중복 검사는 Apps Script가 합니다.)
+-- 학번 중복은 아래 회원 함수에서 검사합니다. (옮겨 온 회원 중에 이미 겹치는 학번이 있을 수 있어 표에서는 막지 않습니다.)
 drop index if exists public.profiles_student_id_uidx;
 alter table public.profiles drop constraint if exists profiles_student_id_check;
 
@@ -41,7 +41,7 @@ create table if not exists public.member_credentials (
   updated_at timestamptz not null default now()
 );
 
--- 값이 있으면 시트에서 옮겨 온 해시입니다. 처음 로그인할 때 새 형식으로 바뀌고 null이 됩니다.
+-- 값이 있으면 구글 시트에서 옮겨 온 해시입니다. 처음 로그인할 때 새 형식으로 바뀌고 null이 됩니다.
 alter table public.member_credentials add column if not exists legacy_salt text;
 
 -- 서버 전용 설정. 비밀값은 Edge Function이 암호화한 상태로만 저장합니다.
@@ -54,6 +54,37 @@ create table if not exists public.login_attempts (
   key text primary key,
   window_start timestamptz not null default now(),
   failures integer not null default 0
+);
+
+-- 다른 회원에게 보이면 안 되는 회원 정보. 웹·앱에서는 직접 읽을 수 없습니다.
+create table if not exists public.member_details (
+  user_id uuid primary key references public.profiles (id) on delete cascade,
+  email text,
+  joined_at timestamptz not null default now(),
+  last_login_at timestamptz not null default now(),
+  notice3_at timestamptz,                 -- 3개월·5개월 미접속 안내 메일을 보낸 시각
+  notice5_at timestamptz,
+  tokens_after bigint not null default 0  -- 이 시각(밀리초)까지 발급된 로그인 토큰은 쓸 수 없습니다.
+);
+
+-- 이메일 인증번호. 인증에 성공하면 proof를 한 번 쓸 수 있습니다.
+create table if not exists public.email_codes (
+  email text not null,
+  purpose text not null check (purpose in ('signup', 'update')),
+  user_id uuid references public.profiles (id) on delete cascade,
+  code_hash text not null,
+  tries integer not null default 0,
+  proof uuid,
+  expires_at timestamptz not null,
+  primary key (email, purpose)
+);
+
+create table if not exists public.egg_scores (
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  egg_id text not null check (egg_id in ('calendar', 'meal')),
+  best integer not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, egg_id)
 );
 
 create unique index if not exists profiles_username_lower_uidx
@@ -227,7 +258,7 @@ create index if not exists activities_recent_idx on public.activities (held_on d
 
 -- ── 2. 이전 초안 정리 ────────────────────────────────────────────────
 -- 예전 트리거는 가입자가 직접 적은 username을 그대로 믿었기 때문에, 공개 키만으로
--- 남의 이름을 가진 계정을 만들 수 있었습니다. 회원은 이제 dm-bridge만 만듭니다.
+-- 남의 이름을 가진 계정을 만들 수 있었습니다. 회원은 이제 member 함수만 만듭니다.
 
 -- cascade가 auth.users에 걸린 옛 트리거(on_auth_user_created)까지 함께 지웁니다.
 drop function if exists public.handle_new_auth_user() cascade;
@@ -272,6 +303,9 @@ alter table public.member_presence enable row level security;
 alter table public.dm_reactions enable row level security;
 alter table public.push_devices enable row level security;
 alter table public.member_usage enable row level security;
+alter table public.member_details enable row level security;
+alter table public.email_codes enable row level security;
+alter table public.egg_scores enable row level security;
 alter table public.dm_archive_keys enable row level security;
 alter table public.dm_archives enable row level security;
 alter table public.server_settings enable row level security;
@@ -282,6 +316,7 @@ alter table public.activities enable row level security;
 -- 게시판과 탐활서도 표에 직접 접근할 수 없고, 권한을 검사하는 아래 함수로만 읽고 씁니다.
 revoke all on table public.member_credentials, public.login_attempts, public.server_settings, public.member_presence,
   public.push_devices, public.dm_reactions, public.member_usage,
+  public.member_details, public.email_codes, public.egg_scores,
   public.dm_archive_keys, public.dm_archives,
   public.posts, public.post_comments, public.post_likes, public.activities
   from public, anon, authenticated;
@@ -889,6 +924,7 @@ begin
   if not p_here then
     return;
   end if;
+  perform public.member_seen(me.id);
   insert into public.member_presence (user_id, client, seen_at, dm) values (me.id, p_client, now(), p_dm)
   on conflict (user_id, client) do update set seen_at = excluded.seen_at, dm = excluded.dm;
   -- 한 사람이 동시에 켜 둘 수 있는 화면은 20개까지만 셉니다.
@@ -1130,7 +1166,17 @@ $$;
 drop function if exists public.dm_save_member(uuid, text, text, boolean, text, text);
 drop function if exists public.dm_save_member(uuid, text, text, boolean, text, text, text, text);
 
-create or replace function public.member_save(p_id uuid, p_member jsonb)
+-- 구글 시트에 있던 회원을 모두 옮겼는지. 옮기기 전에는 회원 정보를 바꾸는 기능을 잠급니다.
+create or replace function public.members_moved()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$ select exists (select 1 from public.server_settings s where s.key = 'members_moved') $$;
+
+drop function if exists public.member_save(uuid, jsonb);
+create or replace function public.member_save(p_id uuid, p_member jsonb, p_fresh boolean default false)
 returns uuid
 language plpgsql
 security definer
@@ -1140,9 +1186,14 @@ declare
   target uuid;
   name text := btrim(p_member ->> 'username');
 begin
-  perform pg_advisory_xact_lock(hashtextextended('dm_member:' || lower(name), 0));
+  perform pg_advisory_xact_lock(hashtextextended('member_write', 0));
 
-  -- dm-bridge가 만들지 않은 옛 프로필이 이름을 차지하고 있으면 이름만 비켜 둡니다.
+  -- 회원을 옮긴 뒤에는 예전 연결 함수(dm-bridge)가 시트의 옛 내용으로 덮어쓰지 못하게 합니다.
+  if public.members_moved() and not coalesce(p_fresh, false) then
+    return public.dm_find_member(name);
+  end if;
+
+  -- 이 프로그램이 만들지 않은 옛 프로필이 이름을 차지하고 있으면 이름만 비켜 둡니다.
   update public.profiles p
   set username = 'legacy-' || left(replace(p.id::text, '-', ''), 20)
   where lower(p.username) = lower(name) and not p.managed and p.id <> p_id;
@@ -1236,7 +1287,8 @@ $$;
 
 -- 로그인 비밀번호를 저장하거나(p_secret) 지웁니다(null).
 -- p_secret은 비밀번호 자체가 아니라, Edge Function이 비밀키로 한 번 변환한 값입니다.
-create or replace function public.member_set_credential(p_username text, p_secret text)
+drop function if exists public.member_set_credential(text, text);
+create or replace function public.member_set_credential(p_username text, p_secret text, p_fresh boolean default false)
 returns void
 language plpgsql
 security definer
@@ -1245,6 +1297,9 @@ as $$
 declare
   target uuid := public.dm_find_member(p_username);
 begin
+  if public.members_moved() and not coalesce(p_fresh, false) then
+    raise exception '회원 정보가 새 서버로 옮겨졌어요. 페이지를 새로고침하거나 앱을 업데이트해주세요.' using errcode = 'P0001';
+  end if;
   if p_secret is null then
     delete from public.member_credentials c where c.user_id = target;
   elsif target is null then
@@ -1304,7 +1359,7 @@ as $$
 $$;
 
 -- 비밀번호를 확인합니다. 맞으면 회원 정보를, 그 밖의 모든 경우에는 null을 돌려줍니다.
--- 5분에 아이디당 8번, 접속 주소당 100번 틀리면 잠깁니다. (학교는 여러 명이 한 주소를 씁니다.)
+-- 5분에 아이디당 8번 틀리면 잠기고(locked), 접속 주소당 100번 틀리면 그 주소에서는 확인하지 않습니다. (학교는 여러 명이 한 주소를 씁니다.)
 -- 시트에서 옮겨 온 해시를 쓰는 회원이면 먼저 {legacy_salt}를 돌려주고, Edge Function이 그 값으로
 -- 계산한 p_legacy를 넣어 다시 부르면 확인한 뒤 새 형식으로 바꿉니다.
 drop function if exists public.member_login(text, text, text);
@@ -1346,7 +1401,7 @@ begin
       window_start = case when a.window_start > now() - interval '5 minutes' then a.window_start else now() end
   returning failures into attempts;
   if attempts > 8 then
-    return null;
+    return jsonb_build_object('locked', true);
   end if;
 
   -- 없는 아이디도 같은 양의 계산을 해서, 응답 시간으로 가입 여부를 알 수 없게 합니다.
@@ -1356,8 +1411,9 @@ begin
   ) = credential.password_hash then
     delete from public.login_attempts a where a.key = user_key;
     if credential.legacy_salt is not null then
-      perform public.member_set_credential(member.username, p_secret);
+      perform public.member_set_credential(member.username, p_secret, true);
     end if;
+    perform public.member_seen(member.id);
     return jsonb_build_object(
       'username', member.username, 'role', member.role, 'muted', member.muted,
       'student_id', member.student_id, 'image', member.profile_image_url,
@@ -1377,7 +1433,455 @@ begin
 end;
 $$;
 
--- ── 7. 게시판·탐활서·명단 (웹/앱이 호출) ─────────────────────────────
+-- ── 7. 회원 (Edge Function member만 호출) ───────────────────────────
+
+-- p_seconds 동안 p_limit번까지만 true를 돌려줍니다.
+create or replace function public.rate_hit(p_key text, p_limit integer, p_seconds integer)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  hits integer;
+  since timestamptz := now() - make_interval(secs => p_seconds);
+begin
+  insert into public.login_attempts as a (key, window_start, failures) values ('r:' || p_key, now(), 1)
+  on conflict (key) do update
+  set failures = case when a.window_start > since then a.failures + 1 else 1 end,
+      window_start = case when a.window_start > since then a.window_start else now() end
+  returning failures into hits;
+  return hits <= p_limit;
+end;
+$$;
+
+-- 최근 접속을 적습니다. 오래 접속하지 않은 계정을 정리하는 기준이며, 6시간에 한 번만 저장합니다.
+create or replace function public.member_seen(p_user uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if exists (
+    select 1 from public.member_details d
+    where d.user_id = p_user and d.last_login_at > now() - interval '6 hours' and d.notice3_at is null and d.notice5_at is null
+  ) then
+    return;
+  end if;
+  insert into public.member_details (user_id) values (p_user)
+  on conflict (user_id) do update set last_login_at = now(), notice3_at = null, notice5_at = null;
+end;
+$$;
+
+-- 로그인 토큰의 주인을 확인하고 요청 횟수를 셉니다. 탈퇴했거나 이미 끊긴 토큰이면 null입니다.
+create or replace function public.member_auth(p_username text, p_issued bigint, p_action text, p_limit integer, p_seconds integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles;
+  extra public.member_details;
+begin
+  select p.* into me from public.profiles p where lower(p.username) = lower(btrim(p_username)) and p.managed;
+  select d.* into extra from public.member_details d where d.user_id = me.id;
+  if me.id is null or p_issued <= coalesce(extra.tokens_after, 0) then
+    return null;
+  end if;
+  if not public.rate_hit(p_action || ':' || me.id::text, p_limit, p_seconds) then
+    return jsonb_build_object('limited', true);
+  end if;
+  perform public.member_seen(me.id);
+  return jsonb_build_object(
+    'id', me.id, 'username', me.username, 'role', me.role, 'muted', me.muted,
+    'studentId', coalesce(me.student_id, ''), 'profileImageUrl', coalesce(me.profile_image_url, ''),
+    'email', coalesce(extra.email, ''),
+    'login', (select u.email from auth.users u where u.id = me.id)
+  );
+end;
+$$;
+
+-- 이 회원의 모든 로그인을 끊습니다. p_now보다 나중에 발급한 토큰만 쓸 수 있습니다.
+create or replace function public.member_sign_out(p_user uuid, p_now bigint)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.member_details as d (user_id, tokens_after) values (p_user, p_now)
+  on conflict (user_id) do update set tokens_after = greatest(d.tokens_after, excluded.tokens_after);
+  delete from auth.sessions s where s.user_id = p_user;
+end;
+$$;
+
+create or replace function public.member_email_used(p_email text, p_except uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.member_details d where lower(d.email) = p_email and d.user_id is distinct from p_except
+  )
+$$;
+
+create or replace function public.email_code_save(p_email text, p_purpose text, p_user uuid, p_hash text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.email_codes c where c.expires_at < now();
+  insert into public.email_codes (email, purpose, user_id, code_hash, expires_at)
+  values (p_email, p_purpose, p_user, p_hash, now() + interval '10 minutes')
+  on conflict (email, purpose) do update
+  set user_id = excluded.user_id, code_hash = excluded.code_hash, tries = 0, proof = null, expires_at = excluded.expires_at;
+end;
+$$;
+
+-- 인증번호를 확인합니다. 맞으면 15분 동안 한 번 쓸 수 있는 proof를 줍니다. 5번 틀리면 새로 받아야 합니다.
+create or replace function public.email_code_check(p_email text, p_purpose text, p_user uuid, p_hash text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  saved public.email_codes;
+begin
+  select c.* into saved from public.email_codes c
+  where c.email = p_email and c.purpose = p_purpose and c.user_id is not distinct from p_user for update;
+  if saved.email is null or saved.expires_at < now() or saved.proof is not null then
+    return jsonb_build_object('error', 'expired');
+  end if;
+  if saved.tries >= 5 then
+    return jsonb_build_object('error', 'tries');
+  end if;
+  if saved.code_hash <> p_hash then
+    update public.email_codes c set tries = c.tries + 1 where c.email = p_email and c.purpose = p_purpose;
+    return jsonb_build_object('error', 'wrong');
+  end if;
+  update public.email_codes c set proof = gen_random_uuid(), expires_at = now() + interval '15 minutes'
+  where c.email = p_email and c.purpose = p_purpose returning * into saved;
+  return jsonb_build_object('proof', saved.proof);
+end;
+$$;
+
+create or replace function public.email_proof_use(p_email text, p_purpose text, p_user uuid, p_proof uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.email_codes c
+  where c.email = p_email and c.purpose = p_purpose and c.user_id is not distinct from p_user
+    and c.proof = p_proof and c.expires_at > now();
+  if not found then
+    raise exception '이메일 인증이 만료됐어요. 다시 인증해주세요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+-- 학번 형식과 중복을 확인합니다.
+create or replace function public.student_id_check(p_student_id text, p_except uuid, p_by_admin boolean default false)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  owner_name text;
+begin
+  if coalesce(p_student_id, '') !~ '^[0-9]{4}-[1-3]-[1-4]-[0-9]{2}$' then
+    raise exception '학번 형식은 2026-1-2-03처럼 입력해주세요. (1~3학년, 1~4반)' using errcode = 'P0001';
+  end if;
+  select p.username into owner_name from public.profiles p
+  where p.student_id = p_student_id and p.managed and p.id is distinct from p_except limit 1;
+  if owner_name is not null and p_by_admin then
+    raise exception '이미 %님이 쓰고 있는 학번이에요. 그 회원의 학번을 먼저 고치거나 지워주세요.', owner_name using errcode = 'P0001';
+  elsif owner_name is not null then
+    raise exception '이미 등록된 학번이에요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
+-- 가입. p_id는 방금 만든 Supabase 계정이고, 여기서 오류가 나면 Edge Function이 그 계정을 지웁니다.
+create or replace function public.member_signup(p_id uuid, p_member jsonb, p_email text, p_secret text, p_proof uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('member_write', 0));
+  if public.dm_find_member(p_member ->> 'username') is not null then
+    raise exception '이미 사용 중인 아이디예요.' using errcode = 'P0001';
+  end if;
+  perform public.student_id_check(p_member ->> 'student_id', null);
+  if public.member_email_used(p_email, null) then
+    raise exception '이미 다른 계정에서 쓰는 이메일이에요.' using errcode = 'P0001';
+  end if;
+  perform public.email_proof_use(p_email, 'signup', null, p_proof);
+  perform public.member_save(p_id, p_member, true);
+  insert into public.member_details (user_id, email) values (p_id, p_email);
+  perform public.member_set_credential(p_member ->> 'username', p_secret, true);
+end;
+$$;
+
+create or replace function public.member_change_password(p_user uuid, p_old text, p_new text, p_now bigint)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  saved public.member_credentials;
+begin
+  select c.* into saved from public.member_credentials c where c.user_id = p_user for update;
+  if saved.legacy_salt is not null then
+    raise exception '로그아웃한 뒤 다시 로그인해서 바꿔주세요.' using errcode = 'P0001';
+  end if;
+  if saved.user_id is null or extensions.crypt(p_old, saved.password_hash) <> saved.password_hash then
+    raise exception '현재 비밀번호가 올바르지 않아요.' using errcode = 'P0001';
+  end if;
+  update public.member_credentials c
+  set password_hash = extensions.crypt(p_new, extensions.gen_salt('bf', 10)), updated_at = now()
+  where c.user_id = p_user;
+  perform public.member_sign_out(p_user, p_now);
+end;
+$$;
+
+-- 본인 정보 바꾸기. p_field: studentId / image / email(p_proof 필요)
+create or replace function public.member_update(p_user uuid, p_field text, p_value text, p_proof uuid default null)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('member_write', 0));
+  if p_field = 'studentId' then
+    if exists (select 1 from public.profiles p where p.id = p_user and p.role = 'teacher') then
+      raise exception '선생님 계정에는 학번을 등록할 수 없어요.' using errcode = 'P0001';
+    end if;
+    perform public.student_id_check(p_value, p_user);
+    update public.profiles p set student_id = p_value where p.id = p_user;
+  elsif p_field = 'image' then
+    update public.profiles p set profile_image_url = nullif(p_value, '') where p.id = p_user;
+  elsif p_field = 'email' then
+    if public.member_email_used(p_value, p_user) then
+      raise exception '이미 다른 계정에서 쓰는 이메일이에요.' using errcode = 'P0001';
+    end if;
+    perform public.email_proof_use(p_value, 'update', p_user, p_proof);
+    insert into public.member_details (user_id, email) values (p_user, p_value)
+    on conflict (user_id) do update set email = excluded.email;
+  end if;
+end;
+$$;
+
+-- 관리자의 회원 관리. p_action: role / studentId / muted / password(p_secret) / kick(확인만 하고, 삭제는 Edge Function이 합니다)
+create or replace function public.member_manage(
+  p_actor uuid, p_action text, p_target text, p_value text default null, p_secret text default null, p_now bigint default 0
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  target public.profiles;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('member_write', 0));
+  if not exists (select 1 from public.profiles p where p.id = p_actor and p.managed and p.role = 'admin') then
+    raise exception '권한이 없어요.' using errcode = 'P0001';
+  end if;
+  select p.* into target from public.profiles p where lower(p.username) = lower(btrim(p_target)) and p.managed;
+  if target.id is null then
+    raise exception '회원을 찾을 수 없어요.' using errcode = 'P0001';
+  elsif target.founder then
+    raise exception '최초 관리자는 이 기능으로 변경할 수 없어요.' using errcode = 'P0001';
+  elsif target.id = p_actor then
+    raise exception '현재 로그인한 계정에는 이 작업을 할 수 없어요.' using errcode = 'P0001';
+  end if;
+
+  if p_action = 'role' then
+    if p_value not in ('user', 'manager', 'admin', 'teacher') then
+      raise exception '올바르지 않은 권한이에요.' using errcode = 'P0001';
+    end if;
+    update public.profiles p set role = p_value where p.id = target.id;
+  elsif p_action = 'studentId' then
+    if target.role = 'teacher' then
+      raise exception '선생님 계정에는 학번을 등록할 수 없어요.' using errcode = 'P0001';
+    end if;
+    if p_value <> '' then
+      perform public.student_id_check(p_value, target.id, true);
+    end if;
+    update public.profiles p set student_id = nullif(p_value, '') where p.id = target.id;
+  elsif p_action = 'muted' then
+    update public.profiles p set muted = p_value = 'true' where p.id = target.id;
+  elsif p_action = 'password' then
+    perform public.member_set_credential(target.username, p_secret, true);
+    perform public.member_sign_out(target.id, p_now);
+  elsif p_action <> 'kick' then
+    raise exception '지원하지 않는 요청이에요.' using errcode = 'P0001';
+  end if;
+  return target.id;
+end;
+$$;
+
+-- ── 이스터에그 ──
+
+create or replace function public.egg_submit(p_user uuid, p_egg text, p_score integer)
+returns integer
+language sql
+security definer
+set search_path = ''
+as $$
+  insert into public.egg_scores as e (user_id, egg_id, best) values (p_user, p_egg, p_score)
+  on conflict (user_id, egg_id) do update set best = greatest(e.best, excluded.best), updated_at = now()
+  returning best
+$$;
+
+create or replace function public.egg_progress(p_user uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$ select coalesce(jsonb_object_agg(e.egg_id, e.best), '{}'::jsonb) from public.egg_scores e where e.user_id = p_user $$;
+
+create or replace function public.egg_leaderboard(p_limit integer)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object('username', t.username, 'best', t.best) order by t.best desc, t.username), '[]'::jsonb)
+  from (
+    select p.username, sum(e.best) as best from public.egg_scores e join public.profiles p on p.id = e.user_id
+    group by p.username order by 2 desc, 1 limit p_limit
+  ) t
+$$;
+
+-- ── 시트에서 옮기기와 매일 백업 ──
+
+-- 회원의 이메일·가입일·최근 접속·이스터에그 기록을 넣습니다. 여러 번 실행해도 됩니다.
+create or replace function public.member_import_details(p_rows jsonb)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  imported integer;
+begin
+  insert into public.member_details as d
+    (user_id, email, joined_at, last_login_at, notice3_at, notice5_at, tokens_after)
+  select p.id, nullif(lower(btrim(i.email)), ''), coalesce(i.joined_at, now()), coalesce(i.last_login_at, now()),
+         i.notice3_at, i.notice5_at, coalesce(i.tokens_after, 0)
+  from jsonb_to_recordset(p_rows) as i(
+    username text, email text, joined_at timestamptz, last_login_at timestamptz,
+    notice3_at timestamptz, notice5_at timestamptz, tokens_after bigint)
+  join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
+  on conflict (user_id) do update
+  set email = excluded.email, joined_at = excluded.joined_at,
+      last_login_at = greatest(d.last_login_at, excluded.last_login_at),
+      notice3_at = excluded.notice3_at, notice5_at = excluded.notice5_at,
+      tokens_after = greatest(d.tokens_after, excluded.tokens_after);
+  get diagnostics imported = row_count;
+
+  insert into public.egg_scores as e (user_id, egg_id, best)
+  select p.id, x.key, x.value::integer
+  from jsonb_to_recordset(p_rows) as i(username text, eggs jsonb)
+  join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
+  cross join lateral jsonb_each_text(coalesce(i.eggs, '{}'::jsonb)) x
+  where x.key in ('calendar', 'meal')
+  on conflict (user_id, egg_id) do update set best = greatest(e.best, excluded.best);
+  return imported;
+end;
+$$;
+
+-- 백업에 적을 회원 목록. 비밀번호 해시는 Edge Function이 암호화한 뒤에만 밖으로 나갑니다.
+create or replace function public.member_export()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'username', p.username, 'studentId', coalesce(p.student_id, ''), 'role', p.role, 'muted', p.muted,
+    'founder', p.founder, 'image', coalesce(p.profile_image_url, ''), 'email', coalesce(d.email, ''),
+    'joinedAt', d.joined_at, 'lastLoginAt', d.last_login_at,
+    'eggs', (select coalesce(jsonb_object_agg(e.egg_id, e.best), '{}'::jsonb) from public.egg_scores e where e.user_id = p.id),
+    'hash', c.password_hash, 'salt', c.legacy_salt
+  ) order by p.role, p.student_id, p.username), '[]'::jsonb)
+  from public.profiles p
+  left join public.member_details d on d.user_id = p.id
+  left join public.member_credentials c on c.user_id = p.id
+  where p.managed
+$$;
+
+-- 백업에서 되살릴 때 비밀번호 해시를 그대로 넣습니다. 이미 비밀번호가 있는 회원은 건드리지 않습니다.
+create or replace function public.member_restore_credentials(p_rows jsonb)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  insert into public.member_credentials (user_id, password_hash, legacy_salt)
+  select p.id, i.hash, i.salt
+  from jsonb_to_recordset(p_rows) as i(username text, hash text, salt text)
+  join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
+  where i.hash is not null
+  on conflict (user_id) do nothing
+$$;
+
+-- 오래 접속하지 않은 회원. 3개월·5개월에 메일로 알리고, 5개월 안내를 받은 지 20일이 지나고 6개월이 넘으면 지웁니다.
+-- 최초 관리자와 마지막 관리자는 빼고, 이메일이 없어 알릴 수 없는 회원도 지우지 않습니다.
+create or replace function public.member_inactive()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'username', t.username, 'email', t.email, 'stage', t.stage)), '[]'::jsonb)
+  from (
+    select p.id, p.username, d.email,
+      case
+        when now() >= d.last_login_at + interval '6 months' and d.notice5_at < now() - interval '20 days' then 6
+        when now() >= d.last_login_at + interval '5 months' and d.notice5_at is null then 5
+        when now() >= d.last_login_at + interval '3 months' and d.notice3_at is null and d.notice5_at is null then 3
+      end as stage
+    from public.profiles p join public.member_details d on d.user_id = p.id
+    where p.managed and not p.founder and d.email is not null
+      and (p.role <> 'admin' or (select count(*) from public.profiles a where a.managed and a.role = 'admin') > 1)
+  ) t
+  where t.stage is not null
+$$;
+
+create or replace function public.member_noticed(p_items jsonb)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.member_details d
+  set notice3_at = case when i.stage = 3 then now() else d.notice3_at end,
+      notice5_at = case when i.stage = 5 then now() else d.notice5_at end
+  from jsonb_to_recordset(p_items) as i(id uuid, stage integer)
+  where d.user_id = i.id
+$$;
+
+-- ── 8. 게시판·탐활서·명단 (웹/앱이 호출) ─────────────────────────────
 
 -- 로그인한 회원을 확인합니다. p_writing이면 작성 금지 회원을 막습니다.
 create or replace function public.require_member(p_writing boolean default false)
@@ -1822,13 +2326,14 @@ begin
   return jsonb_build_object(
     'username', me.username, 'studentId', coalesce(me.student_id, ''), 'role', me.role, 'muted', me.muted,
     'profileImageUrl', coalesce(me.profile_image_url, ''),
+    'email', coalesce((select d.email from public.member_details d where d.user_id = me.id), ''),
     'postCount', (select count(*) from public.posts p where p.author_id = me.id and not p.deleted),
     'commentCount', (select count(*) from public.post_comments c where c.author_id = me.id and not c.deleted)
   );
 end;
 $$;
 
--- ── 8. 시트의 게시판·탐활서 옮기기 (dm-bridge만 호출) ─────────────────
+-- ── 9. 시트의 게시판·탐활서 옮기기 (dm-bridge만 호출) ─────────────────
 -- 이미 있는 id는 건너뛰므로, 다시 실행해도 여기서 고치거나 지운 내용이 되돌아가지 않습니다.
 create or replace function public.content_import(p_data jsonb)
 returns jsonb
@@ -1883,7 +2388,7 @@ begin
 end;
 $$;
 
--- ── 9. 알림 (앱: FCM / 브라우저: Web Push) ───────────────────────────
+-- ── 10. 알림 (앱: FCM / 브라우저: Web Push) ───────────────────────────
 
 -- 이 기기로 알림을 받습니다. 같은 기기를 다른 회원이 켜면 그 회원의 기기로 바뀝니다.
 create or replace function public.push_register(p_kind text, p_token text, p_p256dh text default null, p_auth text default null)
@@ -2073,7 +2578,7 @@ exception when others then
 end;
 $$;
 
--- ── 10. 함수 실행 권한 ───────────────────────────────────────────────
+-- ── 11. 함수 실행 권한 ───────────────────────────────────────────────
 
 revoke all on function public.update_dm_conversation_preview() from public, anon, authenticated;
 revoke all on function public.dm_is_member() from public, anon;
@@ -2110,9 +2615,9 @@ revoke all on function public.member_online(uuid) from public, anon, authenticat
 revoke all on function public.usage_add(uuid, integer) from public, anon, authenticated;
 revoke all on function public.usage_check(uuid, text) from public, anon, authenticated;
 revoke all on function public.dm_find_member(text) from public, anon, authenticated;
-revoke all on function public.member_set_credential(text, text) from public, anon, authenticated;
+revoke all on function public.member_set_credential(text, text, boolean) from public, anon, authenticated;
 revoke all on function public.member_login(text, text, text, text) from public, anon, authenticated;
-revoke all on function public.member_save(uuid, jsonb) from public, anon, authenticated;
+revoke all on function public.member_save(uuid, jsonb, boolean) from public, anon, authenticated;
 revoke all on function public.member_import_credentials(jsonb) from public, anon, authenticated;
 revoke all on function public.server_setting_get(text) from public, anon, authenticated;
 revoke all on function public.server_setting_set(text, text) from public, anon, authenticated;
@@ -2157,7 +2662,7 @@ grant execute on function public.dm_archive_next(integer) to service_role;
 grant execute on function public.dm_archive_done(uuid, uuid, text, integer, uuid[]) to service_role;
 grant execute on function public.dm_archive_find(uuid, text, timestamptz) to service_role;
 grant execute on function public.dm_find_member(text) to service_role;
-grant execute on function public.member_save(uuid, jsonb) to service_role;
+grant execute on function public.member_save(uuid, jsonb, boolean) to service_role;
 grant execute on function public.member_import_credentials(jsonb) to service_role;
 grant execute on function public.server_setting_get(text) to service_role;
 grant execute on function public.server_setting_set(text, text) to service_role;
@@ -2174,15 +2679,59 @@ grant execute on function public.activity_save(uuid, jsonb) to authenticated;
 grant execute on function public.activity_delete(uuid) to authenticated;
 grant execute on function public.school_roster() to authenticated;
 grant execute on function public.my_profile() to authenticated;
-grant execute on function public.member_set_credential(text, text) to service_role;
+grant execute on function public.member_set_credential(text, text, boolean) to service_role;
 grant execute on function public.member_login(text, text, text, text) to service_role;
 grant execute on function public.dm_revoke_sessions(text) to service_role;
 grant execute on function public.dm_import(jsonb) to service_role;
 
+-- 회원 함수는 서버(Edge Function)만 부를 수 있습니다.
+revoke all on function public.members_moved() from public, anon, authenticated;
+revoke all on function public.rate_hit(text, integer, integer) from public, anon, authenticated;
+revoke all on function public.member_seen(uuid) from public, anon, authenticated;
+revoke all on function public.member_auth(text, bigint, text, integer, integer) from public, anon, authenticated;
+revoke all on function public.member_sign_out(uuid, bigint) from public, anon, authenticated;
+revoke all on function public.member_email_used(text, uuid) from public, anon, authenticated;
+revoke all on function public.email_code_save(text, text, uuid, text) from public, anon, authenticated;
+revoke all on function public.email_code_check(text, text, uuid, text) from public, anon, authenticated;
+revoke all on function public.email_proof_use(text, text, uuid, uuid) from public, anon, authenticated;
+revoke all on function public.student_id_check(text, uuid, boolean) from public, anon, authenticated;
+revoke all on function public.member_signup(uuid, jsonb, text, text, uuid) from public, anon, authenticated;
+revoke all on function public.member_change_password(uuid, text, text, bigint) from public, anon, authenticated;
+revoke all on function public.member_update(uuid, text, text, uuid) from public, anon, authenticated;
+revoke all on function public.member_manage(uuid, text, text, text, text, bigint) from public, anon, authenticated;
+revoke all on function public.egg_submit(uuid, text, integer) from public, anon, authenticated;
+revoke all on function public.egg_progress(uuid) from public, anon, authenticated;
+revoke all on function public.egg_leaderboard(integer) from public, anon, authenticated;
+revoke all on function public.member_import_details(jsonb) from public, anon, authenticated;
+revoke all on function public.member_export() from public, anon, authenticated;
+revoke all on function public.member_restore_credentials(jsonb) from public, anon, authenticated;
+revoke all on function public.member_inactive() from public, anon, authenticated;
+revoke all on function public.member_noticed(jsonb) from public, anon, authenticated;
+grant execute on function public.members_moved() to service_role;
+grant execute on function public.rate_hit(text, integer, integer) to service_role;
+grant execute on function public.member_auth(text, bigint, text, integer, integer) to service_role;
+grant execute on function public.member_sign_out(uuid, bigint) to service_role;
+grant execute on function public.member_email_used(text, uuid) to service_role;
+grant execute on function public.email_code_save(text, text, uuid, text) to service_role;
+grant execute on function public.email_code_check(text, text, uuid, text) to service_role;
+grant execute on function public.member_signup(uuid, jsonb, text, text, uuid) to service_role;
+grant execute on function public.member_change_password(uuid, text, text, bigint) to service_role;
+grant execute on function public.member_update(uuid, text, text, uuid) to service_role;
+grant execute on function public.member_manage(uuid, text, text, text, text, bigint) to service_role;
+grant execute on function public.egg_submit(uuid, text, integer) to service_role;
+grant execute on function public.egg_progress(uuid) to service_role;
+grant execute on function public.egg_leaderboard(integer) to service_role;
+grant execute on function public.member_import_details(jsonb) to service_role;
+grant execute on function public.member_export() to service_role;
+grant execute on function public.member_restore_credentials(jsonb) to service_role;
+grant execute on function public.member_inactive() to service_role;
+grant execute on function public.member_noticed(jsonb) to service_role;
+
 -- API가 새 함수를 바로 인식하게 합니다.
 notify pgrst, 'reload schema';
 
--- 실행하면 아래 두 칸이 모두 '준비됨'으로 나와야 합니다.
+-- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.1.0으로 나와야 합니다.
 select
   case when to_regnamespace('net') is not null then '준비됨' else '실패: Database > Extensions에서 pg_net을 켜고 다시 실행하세요' end as "DM 알림",
-  case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림";
+  case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림",
+  '2.1.0' as "버전";

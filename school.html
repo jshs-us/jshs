@@ -377,7 +377,6 @@
       try{
         const result = await window.GwakuriAuth.call('setStudentId', { targetUsername: username, studentId });
         if(!result.success) throw new Error(result.message || '학번을 저장하지 못했어요.');
-        if(result.warning) alert(result.warning);
         await loadRoster();
       }catch(error){
         say(error.message || '학번을 저장하지 못했어요.', true);
@@ -400,7 +399,6 @@
           targetUsername: select.dataset.userRole, newRole: select.value
         });
         if(!result.success) alert(result.message || '권한 변경에 실패했어요.');
-        else if(result.warning) alert(result.warning);
         await loadRoster();
       });
     });
@@ -410,7 +408,6 @@
           targetUsername: button.dataset.userMute, muted: String(button.dataset.muted === '0')
         });
         if(!result.success) alert(result.message || '작성 권한 변경에 실패했어요.');
-        else if(result.warning) alert(result.warning);
         await loadRoster();
       });
     });
