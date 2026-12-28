@@ -59,6 +59,24 @@
 .school-message.mine{align-self:flex-end;background:#fff8a8;}
 .school-message.sending{opacity:.65;}
 .school-message.failed{background:#fde3e3;}
+.school-message{position:relative;}
+.school-message[tabindex]{cursor:pointer;}
+.school-message[tabindex]:focus-visible{outline:2px solid var(--navy);outline-offset:2px;}
+.school-message.flash{animation:school-flash 1.4s ease-out;}
+@keyframes school-flash{0%,40%{box-shadow:0 0 0 3px var(--navy);}100%{box-shadow:0 0 0 3px transparent;}}
+.school-quote{display:block;width:100%;margin:0 0 7px;padding:5px 9px;border:0;border-left:3px solid var(--navy);border-radius:0 6px 6px 0;background:rgba(9,31,98,.07);color:var(--ink);font:inherit;font-size:12px;line-height:1.45;text-align:left;cursor:pointer;}
+.school-quote b{display:block;color:var(--navy);}
+.school-quote span,.school-replying span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.school-reactions{display:flex;justify-content:flex-end;margin-top:5px;}
+.school-reactions span{border:1px solid var(--line);border-radius:20px;background:#fff;padding:1px 8px;font-size:14px;line-height:1.5;}
+.school-message-menu{display:flex;flex-wrap:wrap;gap:4px;margin-top:9px;padding-top:9px;border-top:1px solid rgba(9,31,98,.14);white-space:normal;}
+.school-message-menu button{min-width:40px;height:40px;border:1px solid transparent;border-radius:10px;background:#fff;color:var(--navy);font:inherit;font-size:19px;line-height:1;padding:0 6px;cursor:pointer;}
+.school-message-menu button[aria-pressed="true"]{border-color:var(--navy);background:#dfe6f8;}
+.school-message-menu .reply{font-size:14px;font-weight:700;padding:0 14px;}
+.school-replying{display:flex;align-items:center;gap:10px;border-left:3px solid var(--navy);background:#eef1f8;border-radius:0 8px 8px 0;padding:7px 8px 7px 11px;font-size:13px;}
+.school-replying[hidden]{display:none;}
+.school-replying div{flex:1;min-width:0;}
+.school-dm-form .school-replying button{flex:none;background:#fff;color:var(--ink);padding:0 12px;min-height:36px;font-size:13px;}
 .school-message-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:6px;}
 .school-message-actions button{border:1px solid #f0c8c8;border-radius:7px;background:#fff;color:#b3432b;font:inherit;font-size:12px;padding:4px 9px;cursor:pointer;}
 .school-message-time{display:block;color:var(--muted);font-size:10px;margin-top:4px;text-align:right;}
@@ -120,6 +138,7 @@
 <script src="common.js"></script>
 <script src="vendor/supabase.js"></script>
 <script src="api.js"></script>
+<script src="notify.js"></script>
 <script src="dm.js"></script>
 <script>
 (function(){
@@ -130,6 +149,7 @@
   if(!session) return; // 로그인 화면은 common.js가 보여 줍니다.
   const isAdmin = session && session.role === 'admin';
   const maxDmFileSize = 50 * 1024 * 1024;
+  const REACTIONS = [['❤️', '좋아요'], ['👍', '최고예요'], ['😂', '웃겨요'], ['😮', '놀라워요'], ['😢', '슬퍼요'], ['🙏', '고마워요']]; // DB의 dm_react와 같아야 합니다.
   let manageUsers = {};
 
   const escapeHtml = value => {
@@ -365,13 +385,14 @@
   let threadsRequest = 0;
   let online = null;             // 지금 접속 중인 상대의 key 모음 (모르면 null)
   let onlineRequest = 0;
+  let menuFor = '';              // 공감·답장 메뉴가 열린 메시지의 id
   const rooms = new Map();       // key → { peer, messages, hasMore, loaded, draft, file, queue }
   const elements = new Map();    // 메시지 id → { node, state }
 
   function roomFor(peer){
     const key = keyOf(peer);
     if(!rooms.has(key)){
-      rooms.set(key, { peer, messages: [], hasMore: false, loaded: false, draft: '', file: null, peerReadAt: '', readSent: '', queue: Promise.resolve() });
+      rooms.set(key, { peer, messages: [], hasMore: false, loaded: false, draft: '', file: null, reply: null, peerReadAt: '', readSent: '', queue: Promise.resolve() });
     }
     return rooms.get(key);
   }
@@ -498,17 +519,39 @@
       (a.state ? 1 : 0) - (b.state ? 1 : 0) || timeOf(a.createdAt) - timeOf(b.createdAt));
   }
 
+  const summaryOf = message => message.content || '📎 ' + (message.fileName || '첨부파일');
+
+  function reactionMarkup(message){
+    if(!(message.reactions || []).length) return '';
+    return `<div class="school-reactions">${message.reactions.map(item=>
+      `<span title="${escapeAttribute(item.user)}" aria-label="${escapeAttribute(item.user)}님의 공감 ${escapeAttribute(item.emoji)}">${escapeHtml(item.emoji)}</span>`).join('')}</div>`;
+  }
+
+  function menuMarkup(message){
+    const mine = (message.reactions || []).find(item=>sameUser(item.user, session.username));
+    const emojis = message.fromMe ? '' : REACTIONS.map(([emoji, name])=>
+      `<button type="button" data-react="${emoji}" aria-label="${name}" aria-pressed="${!!mine && mine.emoji === emoji}">${emoji}</button>`).join('');
+    return `<div class="school-message-menu">${emojis}<button type="button" class="reply" data-reply="1">답장</button></div>`;
+  }
+
   function messageNode(message, isRead){
     const node = document.createElement('div');
+    node.dataset.message = message.id;
+    if(!message.state){
+      node.tabIndex = 0;
+      node.setAttribute('aria-expanded', String(menuFor === message.id));
+    }
+    const quote = message.reply ? `<button type="button" class="school-quote" data-jump="${escapeAttribute(message.reply.id)}"><b>${escapeHtml(
+      sameUser(message.reply.sender, session.username) ? '나' : message.reply.sender)}에게 답장</b><span>${escapeHtml(summaryOf(message.reply))}</span></button>` : '';
     node.className = `school-message${message.fromMe ? ' mine' : ''}${message.state ? ' ' + message.state : ''}`;
     const status = message.state === 'failed' ? message.error
       : message.state === 'sending' ? message.progress || '보내는 중...' : formatDate(message.createdAt);
     const readMark = isRead ? ' · <span class="school-message-read">읽음</span>' : '';
     const pendingFile = message.file && !message.fileUrl ? `<div class="school-message-attachment">📎 ${escapeHtml(message.file.name)}</div>` : '';
-    node.innerHTML = `${attachmentMarkup(message)}${pendingFile}${escapeHtml(message.content)}<span class="school-message-time">${escapeHtml(status)}${readMark}</span>${
+    node.innerHTML = `${quote}${attachmentMarkup(message)}${pendingFile}${escapeHtml(message.content)}<span class="school-message-time">${escapeHtml(status)}${readMark}</span>${
       message.state === 'failed' ? `<div class="school-message-actions">
         <button type="button" data-retry="${message.id}">다시 보내기</button>
-        <button type="button" data-discard="${message.id}">삭제</button></div>` : ''}`;
+        <button type="button" data-discard="${message.id}">삭제</button></div>` : ''}${reactionMarkup(message)}${!message.state && menuFor === message.id ? menuMarkup(message) : ''}`;
     return node;
   }
 
@@ -529,7 +572,7 @@
     const readTo = timeOf(room.peerReadAt);
     room.messages.forEach(message=>{
       const isRead = message.fromMe && !message.state && timeOf(message.createdAt) <= readTo;
-      const state = [isRead, message.state, message.progress, message.error, message.createdAt, message.fileUrl].join('|');
+      const state = [isRead, menuFor === message.id, JSON.stringify(message.reactions || []), message.state, message.progress, message.error, message.createdAt, message.fileUrl].join('|');
       let entry = elements.get(message.id);
       if(!entry || entry.state !== state){
         entry = { node: messageNode(message, isRead), state };
@@ -548,6 +591,49 @@
       if(list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
     });
     list.scrollTop = atBottom ? list.scrollHeight : list.scrollHeight - distanceFromBottom;
+  }
+
+  /** 메시지를 누르면 공감·답장 메뉴를 열고, 다시 누르면 닫습니다. */
+  function toggleMenu(id){
+    menuFor = menuFor === id ? '' : id;
+    renderMessages();
+    const entry = elements.get(id);
+    if(!entry) return;
+    entry.node.focus({ preventScroll: true });
+    if(menuFor) entry.node.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function react(room, message, emoji){
+    const before = message.reactions || [];
+    const mine = before.find(item=>sameUser(item.user, session.username));
+    const next = mine && mine.emoji === emoji ? null : emoji;
+    menuFor = '';
+    // 화면에 먼저 보여 주고, 실패하면 되돌립니다.
+    message.reactions = before.filter(item=>item !== mine).concat(next ? [{ user: session.username, emoji: next }] : []);
+    renderMessages();
+    try{
+      message.reactions = await dm.react(message.id, next);
+      showStatus('');
+    }catch(error){
+      message.reactions = before;
+      showStatus(error.message);
+    }
+    if(keyOf(room.peer) === active) renderMessages();
+  }
+
+  function renderReplying(room){
+    const bar = document.getElementById('school-replying');
+    bar.hidden = !room.reply;
+    if(room.reply) bar.querySelector('div').innerHTML = `<b>${escapeHtml(sameUser(room.reply.sender, session.username) ? '나' : room.reply.sender)}에게 답장</b><span>${escapeHtml(summaryOf(room.reply))}</span>`;
+  }
+
+  function jumpTo(id){
+    const entry = elements.get(id);
+    if(!entry || !entry.node.isConnected){ showStatus('더 오래된 메시지예요. ‘이전 메시지 더 보기’를 눌러 찾아보세요.'); return; }
+    entry.node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    entry.node.classList.remove('flash');
+    void entry.node.offsetWidth;
+    entry.node.classList.add('flash');
   }
 
   function showStatus(text){
@@ -587,10 +673,12 @@
   function openConversation(peer){
     const room = roomFor(peer);
     active = keyOf(peer);
+    menuFor = '';
     elements.clear();
     dmConversation.innerHTML = `<div class="school-conversation-head"><h3 class="school-conversation-title">${escapeHtml(room.peer)}님과의 DM</h3><span class="school-peer-status" id="school-peer-status"></span></div>
       <div class="school-messages" id="school-messages" role="log" aria-live="polite"></div>
       <form class="school-dm-form" id="school-dm-form">
+        <div class="school-replying" id="school-replying" hidden><div></div><button type="button" id="school-replying-cancel">취소</button></div>
         <div class="school-dm-compose">
           <textarea id="school-dm-input" maxlength="2000" placeholder="메시지 입력 (최대 2,000자)" aria-label="메시지 입력"></textarea>
           <button class="school-dm-submit" type="submit">보내기</button>
@@ -627,6 +715,8 @@
     };
     input.value = room.draft;
     showFile();
+    renderReplying(room);
+    document.getElementById('school-replying-cancel').addEventListener('click', ()=>{ room.reply = null; renderReplying(room); input.focus(); });
     input.addEventListener('input', ()=>{ room.draft = input.value; });
     // 컴퓨터에서는 Enter로 보내고 Shift+Enter로 줄을 바꿉니다. (한글 조합 중 Enter는 무시)
     input.addEventListener('keydown', event=>{
@@ -651,11 +741,12 @@
       if(!content && !room.file) return;
       const message = {
         id: window.GwakuriApi.newId(), fromMe: true, content, file: room.file,
-        fileUrl: '', fileName: '', createdAt: new Date().toISOString(), state: 'sending'
+        fileUrl: '', fileName: '', createdAt: new Date().toISOString(), state: 'sending', reply: room.reply, reactions: []
       };
       input.value = room.draft = '';
-      room.file = null;
+      room.file = room.reply = null;
       showFile();
+      renderReplying(room);
       input.focus();
       mergeMessages(room, [message]);
       renderMessages(true);
@@ -743,7 +834,22 @@
     dmConversation.addEventListener('click', event=>{
       const button = event.target.closest('button');
       const room = rooms.get(active);
-      if(!button || !room) return;
+      if(!room) return;
+      const bubble = event.target.closest('[data-message]');
+      const target = bubble && room.messages.find(message=>message.id === bubble.dataset.message);
+      if(!button){
+        // 글자를 끌어서 복사하거나 사진·파일을 여는 중이면 메뉴를 열지 않습니다.
+        if(target && !target.state && !event.target.closest('a') && !String(window.getSelection())) toggleMenu(target.id);
+        return;
+      }
+      if(button.dataset.jump) jumpTo(button.dataset.jump);
+      if(button.dataset.react) react(room, target, button.dataset.react);
+      if(button.dataset.reply){
+        room.reply = { id: target.id, sender: target.fromMe ? session.username : room.peer, content: target.content, fileName: target.fileName };
+        toggleMenu(target.id);
+        renderReplying(room);
+        document.getElementById('school-dm-input').focus();
+      }
       if(button.dataset.older) loadOlder(button);
       if(button.dataset.discard){
         room.messages = room.messages.filter(message=>message.id !== button.dataset.discard);
@@ -757,6 +863,11 @@
         deliver(room, message);
       }
     });
+    dmConversation.addEventListener('keydown', event=>{
+      const isBubble = event.target.matches('[data-message]');
+      if(isBubble && (event.key === 'Enter' || event.key === ' ')){ event.preventDefault(); toggleMenu(event.target.dataset.message); }
+      if(event.key === 'Escape' && menuFor) toggleMenu(menuFor);
+    });
     // 사진이 늦게 뜨면서 마지막 메시지가 가려지지 않게 합니다.
     dmConversation.addEventListener('load', event=>{
       const list = document.getElementById('school-messages');
@@ -767,6 +878,13 @@
     dm.on('message', event=>receive(event.peer, event.message));
     dm.on('resync', resync);
     dm.on('read', onRead);
+    dm.on('reaction', ({ peer, id, reactions })=>{
+      const room = rooms.get(keyOf(peer));
+      const message = room && room.messages.find(item=>item.id === id);
+      if(!message) return;
+      message.reactions = reactions;
+      if(keyOf(peer) === active) renderMessages();
+    });
     dm.on('presence', event=>{
       if(!online) return;
       onlineRequest++; // 이 소식보다 먼저 물어본 답이 늦게 와서 덮어쓰지 않게 합니다.
@@ -787,6 +905,15 @@
     });
     loadThreads();
     dm.start();
+    // 알림을 눌러 들어오면(#dm=이름) 그 대화를 바로 엽니다.
+    const openFromLink = ()=>{
+      const match = /^#dm=(.+)$/.exec(location.hash);
+      if(!match) return;
+      history.replaceState(null, '', location.pathname);
+      try{ openConversation(decodeURIComponent(match[1])); }catch(error){}
+    };
+    window.addEventListener('hashchange', openFromLink);
+    openFromLink();
   }
 
   loadRoster();

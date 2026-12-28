@@ -248,10 +248,13 @@ body{
   function logout(){
     const sess = getSession();
     const done = () => { clearSession(); location.reload(); };
-    if (window.GwakuriApi) window.GwakuriApi.leave(); // 접속 중 표시를 바로 끕니다.
     if (sess && sess.token) {
       Promise.race([
-        fetch(AUTH_SCRIPT_URL, { method: "POST", body: new URLSearchParams({ action: 'logout', authToken: sess.token }) }),
+        Promise.all([
+          fetch(AUTH_SCRIPT_URL, { method: "POST", body: new URLSearchParams({ action: 'logout', authToken: sess.token }) }),
+          window.GwakuriApi && window.GwakuriApi.leave(),       // 접속 중 표시를 바로 끕니다.
+          window.GwakuriNotify && window.GwakuriNotify.release() // 로그아웃한 기기로 DM 알림이 오지 않게 합니다.
+        ]),
         new Promise(r => setTimeout(r, 1500))
       ]).catch(() => {}).then(done);
     } else done();

@@ -100,6 +100,33 @@ create table if not exists public.dm_messages (
     check ((file_url is null) = (file_name is null))
 );
 
+-- 어느 메시지에 답장한 것인지. 원래 메시지가 지워지면 답장은 남고 연결만 사라집니다.
+alter table public.dm_messages add column if not exists reply_to uuid references public.dm_messages (id) on delete set null;
+create index if not exists dm_messages_reply_idx on public.dm_messages (reply_to) where reply_to is not null;
+
+-- 공감. 메시지 하나에 한 사람이 하나씩 남깁니다.
+create table if not exists public.dm_reactions (
+  message_id uuid not null references public.dm_messages (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  emoji text not null,
+  created_at timestamptz not null default now(),
+  primary key (message_id, user_id)
+);
+
+-- 알림을 받을 기기. kind: fcm(앱) / web(브라우저). token은 앱의 FCM 토큰이나 브라우저의 알림 주소입니다.
+create table if not exists public.push_devices (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  kind text not null check (kind in ('fcm', 'web')),
+  token text not null unique,
+  p256dh text,
+  auth text,
+  updated_at timestamptz not null default now(),
+  tested_at timestamptz,
+  last_result text
+);
+create index if not exists push_devices_user_idx on public.push_devices (user_id);
+
 create index if not exists dm_messages_conversation_recent_idx
   on public.dm_messages (conversation_id, created_at desc, id desc);
 create index if not exists dm_messages_sender_recent_idx
@@ -210,6 +237,8 @@ alter table public.dm_messages enable row level security;
 alter table public.member_credentials enable row level security; -- 정책이 없으므로 아무도 직접 읽지 못합니다.
 alter table public.login_attempts enable row level security;
 alter table public.member_presence enable row level security;
+alter table public.dm_reactions enable row level security;
+alter table public.push_devices enable row level security;
 alter table public.server_settings enable row level security;
 alter table public.posts enable row level security;
 alter table public.post_comments enable row level security;
@@ -217,6 +246,7 @@ alter table public.post_likes enable row level security;
 alter table public.activities enable row level security;
 -- 게시판과 탐활서도 표에 직접 접근할 수 없고, 권한을 검사하는 아래 함수로만 읽고 씁니다.
 revoke all on table public.member_credentials, public.login_attempts, public.server_settings, public.member_presence,
+  public.push_devices, public.dm_reactions,
   public.posts, public.post_comments, public.post_likes, public.activities
   from public, anon, authenticated;
 
@@ -244,6 +274,19 @@ create policy "Conversation participants can view messages"
     )
   );
 
+drop policy if exists "Conversation participants can view reactions" on public.dm_reactions;
+create policy "Conversation participants can view reactions"
+  on public.dm_reactions for select to authenticated
+  using (
+    exists (
+      select 1 from public.dm_messages m
+      join public.dm_conversations c on c.id = m.conversation_id
+      where m.id = message_id
+        and (c.user_a = (select auth.uid()) or c.user_b = (select auth.uid()))
+    )
+  );
+grant select on table public.dm_reactions to authenticated;
+
 -- 읽기만 직접 허용합니다. 쓰기는 아래 dm_send 함수로만 가능합니다.
 revoke all on table public.profiles from public, anon, authenticated;
 revoke all (student_id, profile_image_url) on table public.profiles from public, anon, authenticated;
@@ -270,7 +313,76 @@ create policy "DM inbox owner can receive"
     and (select public.dm_is_member())
   );
 
--- ── 4. 새 메시지 처리: 대화 목록 갱신 + 실시간 방송 ─────────────────
+-- ── 4. 새 메시지 처리: 대화 목록 갱신 + 실시간 방송 + 알림 ───────────
+
+create or replace function public.dm_reactions_json(p_message uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_build_object('user', p.username, 'emoji', x.emoji) order by x.created_at), '[]'::jsonb)
+  from public.dm_reactions x join public.profiles p on p.id = x.user_id
+  where x.message_id = p_message
+$$;
+
+-- 알림 발송 함수(Edge Function push)를 부릅니다. 저장이 끝난 뒤 뒤에서 처리되므로 메시지 전송이 느려지지 않고,
+-- 알림이 실패해도 메시지에는 영향이 없습니다.
+create or replace function public.push_hook(p_body jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  push_url text;
+  push_secret text;
+begin
+  select s.value into push_url from public.server_settings s where s.key = 'push_url';
+  select s.value into push_secret from public.server_settings s where s.key = 'push_hook_secret';
+  if push_url is null or push_secret is null then
+    return;
+  end if;
+  perform net.http_post(
+    url := push_url,
+    body := p_body,
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-push-secret', push_secret),
+    timeout_milliseconds := 10000
+  );
+exception when others then
+  raise warning 'Push request failed: %', sqlerrm;
+end;
+$$;
+
+-- 화면에 보내는 메시지 모양 (서버 함수끼리만 씁니다)
+create or replace function public.dm_message_json(m public.dm_messages)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'id', m.id,
+    'sender', s.username,
+    'recipient', r.username,
+    'content', m.content,
+    'file_url', m.file_url,
+    'file_name', m.file_name,
+    'created_at', m.created_at,
+    'reply', (
+      select jsonb_build_object('id', o.id, 'sender', p.username, 'content', left(o.content, 120), 'file_name', o.file_name)
+      from public.dm_messages o join public.profiles p on p.id = o.sender_id
+      where o.id = m.reply_to
+    ),
+    'reactions', public.dm_reactions_json(m.id)
+  )
+  from public.dm_conversations c
+  join public.profiles s on s.id = m.sender_id
+  join public.profiles r on r.id = case when c.user_a = m.sender_id then c.user_b else c.user_a end
+  where c.id = m.conversation_id
+$$;
 
 create or replace function public.update_dm_conversation_preview()
 returns trigger
@@ -280,8 +392,6 @@ set search_path = ''
 as $$
 declare
   conversation public.dm_conversations;
-  sender_name text;
-  recipient_name text;
   payload jsonb;
 begin
   update public.dm_conversations c
@@ -297,20 +407,7 @@ begin
   end if;
 
   select * into conversation from public.dm_conversations c where c.id = new.conversation_id;
-  select p.username into sender_name from public.profiles p where p.id = new.sender_id;
-  select p.username into recipient_name from public.profiles p
-  where p.id = case when conversation.user_a = new.sender_id
-                    then conversation.user_b else conversation.user_a end;
-
-  payload := jsonb_build_object(
-    'id', new.id,
-    'sender', sender_name,
-    'recipient', recipient_name,
-    'content', new.content,
-    'file_url', new.file_url,
-    'file_name', new.file_name,
-    'created_at', new.created_at
-  );
+  payload := public.dm_message_json(new);
 
   -- 방송에 실패해도 메시지 저장은 유지합니다. 화면은 재연결할 때 빠진 메시지를 다시 읽습니다.
   begin
@@ -319,6 +416,7 @@ begin
   exception when others then
     raise warning 'DM broadcast failed: %', sqlerrm;
   end;
+  perform public.push_hook(jsonb_build_object('type', 'dm', 'id', new.id));
 
   return new;
 end;
@@ -332,12 +430,15 @@ create trigger on_dm_message_created
 -- ── 5. 웹/앱이 호출하는 함수 ─────────────────────────────────────────
 
 -- 메시지 보내기. p_id는 화면이 만든 고유 번호라서, 같은 메시지를 다시 보내도 중복되지 않습니다.
+drop function if exists public.dm_send(uuid, text, text, text, text);
+
 create or replace function public.dm_send(
   p_id uuid,
   p_peer text,
   p_content text,
   p_file_url text default null,
-  p_file_name text default null
+  p_file_name text default null,
+  p_reply_to uuid default null
 )
 returns jsonb
 language plpgsql
@@ -408,18 +509,61 @@ begin
     select c.id into conversation from public.dm_conversations c
     where c.user_a = least(me.id, peer.id) and c.user_b = greatest(me.id, peer.id);
 
-    insert into public.dm_messages (id, conversation_id, sender_id, content, file_url, file_name, created_at)
-    values (p_id, conversation, me.id, body, link, label, clock_timestamp())
+    -- 이 대화에 있는 메시지에만 답장으로 연결합니다. (그 사이 지워졌으면 일반 메시지로 보냅니다)
+    insert into public.dm_messages (id, conversation_id, sender_id, content, file_url, file_name, reply_to, created_at)
+    values (p_id, conversation, me.id, body, link, label,
+      (select o.id from public.dm_messages o where o.id = p_reply_to and o.conversation_id = conversation),
+      clock_timestamp())
     returning * into saved;
   elsif saved.sender_id <> me.id then
     raise exception '메시지 정보를 확인할 수 없어요.' using errcode = 'P0001';
   end if;
 
-  return jsonb_build_object(
-    'id', saved.id, 'sender', me.username, 'recipient', peer.username,
-    'content', saved.content, 'file_url', saved.file_url, 'file_name', saved.file_name,
-    'created_at', saved.created_at
-  );
+  return public.dm_message_json(saved);
+end;
+$$;
+
+-- 상대가 보낸 메시지에 공감합니다. p_emoji가 null이면 취소합니다.
+create or replace function public.dm_react(p_id uuid, p_emoji text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member(true);
+  target public.dm_messages;
+  peer_name text;
+  result jsonb;
+begin
+  select m.* into target from public.dm_messages m
+  join public.dm_conversations c on c.id = m.conversation_id
+  where m.id = p_id and (c.user_a = me.id or c.user_b = me.id);
+  if target.id is null then
+    raise exception '메시지를 찾을 수 없어요.' using errcode = 'P0001';
+  end if;
+  if target.sender_id = me.id then
+    raise exception '상대가 보낸 메시지에만 공감할 수 있어요.' using errcode = 'P0001';
+  end if;
+  if p_emoji is null then
+    delete from public.dm_reactions x where x.message_id = target.id and x.user_id = me.id;
+  elsif p_emoji in ('❤️', '👍', '😂', '😮', '😢', '🙏') then
+    insert into public.dm_reactions (message_id, user_id, emoji) values (target.id, me.id, p_emoji)
+    on conflict (message_id, user_id) do update set emoji = excluded.emoji, created_at = now();
+  else
+    raise exception '사용할 수 없는 공감이에요.' using errcode = 'P0001';
+  end if;
+
+  select p.username into peer_name from public.profiles p where p.id = target.sender_id;
+  result := public.dm_reactions_json(target.id);
+  begin
+    perform realtime.send(jsonb_build_object('id', target.id, 'by', me.username, 'to', peer_name, 'reactions', result),
+      'reaction', 'dm:' || t.id::text, true)
+    from (values (me.id), (target.sender_id)) as t(id);
+  exception when others then
+    raise warning 'DM reaction broadcast failed: %', sqlerrm;
+  end;
+  return result;
 end;
 $$;
 
@@ -494,7 +638,17 @@ begin
       'content', m.content,
       'file_url', m.file_url,
       'file_name', m.file_name,
-      'created_at', m.created_at
+      'created_at', m.created_at,
+      'reply', (
+        select jsonb_build_object('id', o.id, 'sender', p.username, 'content', left(o.content, 120), 'file_name', o.file_name)
+        from public.dm_messages o join public.profiles p on p.id = o.sender_id
+        where o.id = m.reply_to
+      ),
+      'reactions', coalesce((
+        select jsonb_agg(jsonb_build_object('user', p.username, 'emoji', x.emoji) order by x.created_at)
+        from public.dm_reactions x join public.profiles p on p.id = x.user_id
+        where x.message_id = m.id
+      ), '[]'::jsonb)
     ) order by m.created_at, m.id), '[]'::jsonb)
   into rows
   from (
@@ -1406,11 +1560,231 @@ begin
 end;
 $$;
 
--- ── 9. 함수 실행 권한 ────────────────────────────────────────────────
+-- ── 9. 알림 (앱: FCM / 브라우저: Web Push) ───────────────────────────
+
+-- 이 기기로 알림을 받습니다. 같은 기기를 다른 회원이 켜면 그 회원의 기기로 바뀝니다.
+create or replace function public.push_register(p_kind text, p_token text, p_p256dh text default null, p_auth text default null)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  -- 브라우저 알림 주소는 서버가 직접 접속하는 주소이므로, 실제 브라우저 회사의 알림 서버만 받습니다.
+  if p_token is null or char_length(p_token) > 2000
+    or (p_kind = 'fcm' and p_token !~ '^[A-Za-z0-9_:-]{20,}$')
+    or (p_kind = 'web' and (
+      p_token !~ '^https://(fcm\.googleapis\.com|[a-z0-9.-]+\.push\.services\.mozilla\.com|[a-z0-9.-]+\.notify\.windows\.com|[a-z0-9.-]+\.push\.apple\.com)/'
+      or coalesce(p_p256dh, '') !~ '^[A-Za-z0-9_-]{87}$' or coalesce(p_auth, '') !~ '^[A-Za-z0-9_-]{22}$'))
+    or coalesce(p_kind, '') not in ('fcm', 'web') then
+    raise exception '이 기기에서는 알림을 켤 수 없어요.' using errcode = 'P0001';
+  end if;
+
+  insert into public.push_devices as d (user_id, kind, token, p256dh, auth)
+  values (me.id, p_kind, p_token, p_p256dh, p_auth)
+  on conflict (token) do update
+  set user_id = excluded.user_id, kind = excluded.kind, p256dh = excluded.p256dh, auth = excluded.auth,
+      updated_at = now(), last_result = case when d.user_id = excluded.user_id then d.last_result end;
+
+  delete from public.push_devices d
+  where d.user_id = me.id and d.id not in (
+    select k.id from public.push_devices k where k.user_id = me.id order by k.updated_at desc limit 10
+  );
+end;
+$$;
+
+-- 기기 주소를 아는 화면(그 기기 자신)만 끌 수 있습니다. 앞사람이 켜 둔 알림도 이 기기에서 끌 수 있습니다.
+create or replace function public.push_unregister(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform public.require_member();
+  delete from public.push_devices d where d.token = p_token;
+end;
+$$;
+
+-- 내 기기로 시험 알림을 보냅니다.
+create or replace function public.push_test(p_token text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+  device uuid;
+begin
+  update public.push_devices d set tested_at = now(), last_result = null
+  where d.token = p_token and d.user_id = me.id
+    and (d.tested_at is null or d.tested_at < now() - interval '10 seconds')
+  returning d.id into device;
+  if device is null then
+    raise exception '잠시 후 다시 눌러주세요.' using errcode = 'P0001';
+  end if;
+  perform public.push_hook(jsonb_build_object('type', 'test', 'id', device));
+end;
+$$;
+
+create or replace function public.push_result(p_token text)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select d.last_result from public.push_devices d where d.token = p_token and d.user_id = auth.uid()
+$$;
+
+-- 아래는 Edge Function push만 부릅니다.
+
+create or replace function public.push_device_json(d public.push_devices)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_build_object('id', d.id, 'kind', d.kind, 'token', d.token, 'p256dh', d.p256dh, 'auth', d.auth)
+$$;
+
+-- 새 DM을 알릴 기기. 이미 읽었으면 비어 있습니다.
+-- 브라우저는 탭을 닫아도 알림이 남으므로, 2주 동안 다시 로그인하지 않은 곳에는 보내지 않습니다.
+create or replace function public.push_dm_targets(p_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'sender', s.username,
+    'preview', left(coalesce(nullif(btrim(m.content), ''), '📎 ' || m.file_name), 120),
+    'devices', coalesce((
+      select jsonb_agg(public.push_device_json(d))
+      from public.push_devices d
+      where d.user_id = case when c.user_a = m.sender_id then c.user_b else c.user_a end
+        and (d.kind = 'fcm' or d.updated_at > now() - interval '14 days')
+        and coalesce(case when c.user_a = m.sender_id then c.read_at_b else c.read_at_a end, '-infinity') < m.created_at
+    ), '[]'::jsonb)
+  )
+  from public.dm_messages m
+  join public.dm_conversations c on c.id = m.conversation_id
+  join public.profiles s on s.id = m.sender_id
+  where m.id = p_id
+$$;
+
+create or replace function public.push_test_targets(p_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(public.push_device_json(d)), '[]'::jsonb) from public.push_devices d where d.id = p_id
+$$;
+
+-- 급식 알림을 받을 앱. 하루에 한 번만 기기 목록을 돌려주고, 그날 다시 부르면 비어 있습니다.
+create or replace function public.push_meal_targets(p_date text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.server_settings as s (key, value) values ('meal_push_date', p_date)
+  on conflict (key) do update set value = excluded.value where s.value <> excluded.value;
+  if not found then
+    return '[]'::jsonb;
+  end if;
+  return coalesce((
+    select jsonb_agg(public.push_device_json(d)) from public.push_devices d where d.kind = 'fcm'
+  ), '[]'::jsonb);
+end;
+$$;
+
+-- 보낸 결과를 적고, 앱을 지웠거나 알림을 끈 기기는 정리합니다.
+create or replace function public.push_report(p_results jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.push_devices d
+  using jsonb_to_recordset(p_results) as r(id uuid, result text)
+  where d.id = r.id and r.result = 'gone';
+  update public.push_devices d set last_result = left(r.result, 300)
+  from jsonb_to_recordset(p_results) as r(id uuid, result text)
+  where d.id = r.id;
+end;
+$$;
+
+-- 값이 없을 때만 저장하고, 저장되어 있는 값을 돌려줍니다.
+create or replace function public.server_setting_init(p_key text, p_value text)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.server_settings (key, value) values (p_key, p_value) on conflict (key) do nothing;
+  return (select s.value from public.server_settings s where s.key = p_key);
+end;
+$$;
+
+insert into public.server_settings (key, value) values
+  ('push_url', 'https://mjmcmadmsqdirdqhtlks.supabase.co/functions/v1/push'),
+  ('push_hook_secret', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''))
+on conflict (key) do nothing;
+
+-- pg_net: DB에서 알림 함수를 부릅니다. / pg_cron: 매일 정해진 시각에 실행합니다.
+do $$
+begin
+  create extension if not exists pg_net with schema extensions;
+exception when others then
+  raise warning 'pg_net: %', sqlerrm;
+end;
+$$;
+do $$
+begin
+  create extension if not exists pg_cron with schema pg_catalog;
+exception when others then
+  raise warning 'pg_cron: %', sqlerrm;
+end;
+$$;
+
+-- 평일 아침 7시(한국 시각 월~금 = UTC 일~목 22시). 공휴일은 push 함수가 거릅니다. 급식표를 못 읽은 날을 위해 7시 10분에 한 번 더 확인합니다.
+do $$
+begin
+  perform cron.schedule('gwakuri-meal-push', '0,10 22 * * 0-4', 'select public.push_hook(''{"type":"meal"}''::jsonb)');
+exception when others then
+  raise warning 'pg_cron schedule: %', sqlerrm;
+end;
+$$;
+
+-- ── 10. 함수 실행 권한 ───────────────────────────────────────────────
 
 revoke all on function public.update_dm_conversation_preview() from public, anon, authenticated;
 revoke all on function public.dm_is_member() from public, anon;
-revoke all on function public.dm_send(uuid, text, text, text, text) from public, anon;
+revoke all on function public.dm_send(uuid, text, text, text, text, uuid) from public, anon;
+revoke all on function public.dm_react(uuid, text) from public, anon;
+revoke all on function public.dm_reactions_json(uuid) from public, anon, authenticated;
+revoke all on function public.dm_message_json(public.dm_messages) from public, anon, authenticated;
+revoke all on function public.push_hook(jsonb) from public, anon, authenticated;
+revoke all on function public.push_register(text, text, text, text) from public, anon;
+revoke all on function public.push_unregister(text) from public, anon;
+revoke all on function public.push_test(text) from public, anon;
+revoke all on function public.push_result(text) from public, anon;
+revoke all on function public.push_device_json(public.push_devices) from public, anon, authenticated;
+revoke all on function public.push_dm_targets(uuid) from public, anon, authenticated;
+revoke all on function public.push_test_targets(uuid) from public, anon, authenticated;
+revoke all on function public.push_meal_targets(text) from public, anon, authenticated;
+revoke all on function public.push_report(jsonb) from public, anon, authenticated;
+revoke all on function public.server_setting_init(text, text) from public, anon, authenticated;
 revoke all on function public.dm_threads() from public, anon;
 revoke all on function public.dm_history(text, timestamptz, uuid, integer) from public, anon;
 revoke all on function public.dm_read(text, timestamptz) from public, anon;
@@ -1445,7 +1819,17 @@ revoke all on function public.dm_revoke_sessions(text) from public, anon, authen
 revoke all on function public.dm_import(jsonb) from public, anon, authenticated;
 
 grant execute on function public.dm_is_member() to authenticated;
-grant execute on function public.dm_send(uuid, text, text, text, text) to authenticated;
+grant execute on function public.dm_send(uuid, text, text, text, text, uuid) to authenticated;
+grant execute on function public.dm_react(uuid, text) to authenticated;
+grant execute on function public.push_register(text, text, text, text) to authenticated;
+grant execute on function public.push_unregister(text) to authenticated;
+grant execute on function public.push_test(text) to authenticated;
+grant execute on function public.push_result(text) to authenticated;
+grant execute on function public.push_dm_targets(uuid) to service_role;
+grant execute on function public.push_test_targets(uuid) to service_role;
+grant execute on function public.push_meal_targets(text) to service_role;
+grant execute on function public.push_report(jsonb) to service_role;
+grant execute on function public.server_setting_init(text, text) to service_role;
 grant execute on function public.dm_threads() to authenticated;
 grant execute on function public.dm_history(text, timestamptz, uuid, integer) to authenticated;
 grant execute on function public.dm_read(text, timestamptz) to authenticated;
@@ -1476,3 +1860,8 @@ grant execute on function public.dm_import(jsonb) to service_role;
 
 -- API가 새 함수를 바로 인식하게 합니다.
 notify pgrst, 'reload schema';
+
+-- 실행하면 아래 두 칸이 모두 '준비됨'으로 나와야 합니다.
+select
+  case when to_regnamespace('net') is not null then '준비됨' else '실패: Database > Extensions에서 pg_net을 켜고 다시 실행하세요' end as "DM 알림",
+  case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림";

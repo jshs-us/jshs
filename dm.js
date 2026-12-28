@@ -12,9 +12,9 @@
   const STALE_AFTER_MS = 20000;       // 이보다 오래 숨어 있었으면 돌아왔을 때 새로 연결합니다.
 
   // ── 이벤트 ─────────────────────────────────────────────────────────
-  // message: 새 메시지 / read: 누가 어디까지 읽었는지 / presence: 대화 상대의 접속 여부가 바뀜
+  // message: 새 메시지 / reaction: 공감이 바뀜 / read: 누가 어디까지 읽었는지 / presence: 대화 상대의 접속 여부가 바뀜
   // resync: 놓친 메시지가 있을 수 있으니 다시 읽기 / status: 실시간 연결 여부
-  const handlers = { message: [], read: [], presence: [], resync: [], status: [] };
+  const handlers = { message: [], reaction: [], read: [], presence: [], resync: [], status: [] };
   function emit(type, value) {
     handlers[type].forEach(handler => {
       try { handler(value); } catch (error) { console.error('[DM]', error); }
@@ -40,7 +40,11 @@
   function toMessage(row, fromMe) {
     return {
       id: row.id, fromMe: fromMe, content: row.content || '',
-      fileUrl: row.file_url || '', fileName: row.file_name || '', createdAt: row.created_at
+      fileUrl: row.file_url || '', fileName: row.file_name || '', createdAt: row.created_at,
+      reply: row.reply ? {
+        id: row.reply.id, sender: row.reply.sender, content: row.reply.content || '', fileName: row.reply.file_name || ''
+      } : null,
+      reactions: row.reactions || []
     };
   }
 
@@ -94,6 +98,11 @@
           if (!row || !row.id) return;
           const fromMe = same(row.sender, session.username);
           emit('message', { peer: fromMe ? row.recipient : row.sender, message: toMessage(row, fromMe) });
+        })
+        .on('broadcast', { event: 'reaction' }, event => {
+          const row = event.payload;
+          if (!row || !row.id) return;
+          emit('reaction', { peer: same(row.by, session.username) ? row.to : row.by, id: row.id, reactions: row.reactions || [] });
         })
         .on('broadcast', { event: 'read' }, event => {
           const row = event.payload;
@@ -164,6 +173,9 @@
       };
     },
 
+    /** 상대의 메시지에 공감합니다. emoji가 null이면 취소합니다. 바뀐 공감 목록을 돌려줍니다. */
+    react(id, emoji) { return rpc('dm_react', { p_id: id, p_emoji: emoji }); },
+
     /** at 시각까지 온 메시지를 읽었다고 상대에게 알립니다. */
     read(peer, at) { return rpc('dm_read', { p_peer: peer, p_at: at }); },
 
@@ -172,10 +184,10 @@
 
     /** id는 화면이 만든 UUID입니다. 같은 id로 다시 보내도 메시지는 하나만 저장됩니다. */
     async send(peer, message) {
-      const row = await withPeer(peer, () => rpc('dm_send', {
+      const row = await withPeer(peer, () => rpc('dm_send', Object.assign({
         p_id: message.id, p_peer: peer, p_content: message.content,
         p_file_url: message.fileUrl || null, p_file_name: message.fileName || null
-      }));
+      }, message.reply ? { p_reply_to: message.reply.id } : {})));
       return { peer: row.recipient, message: toMessage(row, true) };
     }
   };

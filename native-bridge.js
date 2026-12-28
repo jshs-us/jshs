@@ -121,8 +121,8 @@
   // 따로 켜고 끌 수 없습니다. 두 종류를 서로 다른 채널로 분리합니다.
   //
   // ⚠ 급식 알림은 더 이상 기기에서 "매일 8:05에 무조건" 예약하지 않습니다.
-  // (그렇게 하면 급식 정보가 없는 날에도 알림이 옵니다.) 대신 서버(Apps
-  // Script)가 매일 아침 급식 시트를 직접 확인해서, 정보가 있는 날에만
+  // (그렇게 하면 급식 정보가 없는 날에도 알림이 옵니다.) 대신 서버(Supabase의
+  // push 함수)가 평일 아침 7시에 급식 시트를 확인해서, 정보가 있는 날에만
   // 이 채널로 푸시를 보냅니다. 그래서 두 알림 다 PushNotifications
   // 플러그인으로 채널을 만듭니다.
   const MEAL_CHANNEL_ID = 'meal_reminder';
@@ -135,7 +135,7 @@
       await PushNotifications.createChannel({
         id: MEAL_CHANNEL_ID,
         name: '급식 알림',
-        description: '급식 정보가 있는 날 아침에만 알려드려요',
+        description: '급식이 있는 평일 아침에 알려드려요',
         importance: 3,   // NotificationManager.IMPORTANCE_DEFAULT
         visibility: 1
       });
@@ -183,70 +183,24 @@
     });
   }
 
-  // ── 10) 벌금 부과 푸시 알림 (FCM) 등록 ──────────────────────────
-  // 로그인된 사용자의 기기 토큰을 서버(Apps Script)에 등록해두면,
-  // 벌금이 부과되는 순간 서버가 이 토큰으로 직접 푸시를 보냅니다.
-  const SCRIPT_URL = (window.APP_CONFIG && window.APP_CONFIG.SCRIPT_URL) || "";
-  const PUSH_SENT_PREFIX = 'pushTokenSent:';
-
-  function getCurrentUsername() {
+  // DM 알림용 채널
+  async function ensureDmChannel() {
+    if (!PushNotifications || !PushNotifications.createChannel) return;
     try {
-      const raw = localStorage.getItem('gwakuriSession');
-      if (!raw) return null;
-      const s = JSON.parse(raw);
-      return s && s.username ? s.username : null;
-    } catch (e) { return null; }
-  }
-
-  async function sendTokenToServer(token) {
-    const username = getCurrentUsername();
-    if (!username || !token) return;
-
-    // 같은 사용자 + 같은 토큰이면 중복 전송하지 않음
-    if (Preferences) {
-      try {
-        const key = PUSH_SENT_PREFIX + username;
-        const { value } = await Preferences.get({ key });
-        if (value === token) return;
-      } catch (e) { /* no-op */ }
-    }
-
-    try {
-      const res = await fetch(SCRIPT_URL, {
-        method: 'POST',
-        body: new URLSearchParams({ action: 'registerDeviceToken', actor: username, token, platform: 'android',
-          authToken: ((window.GwakuriAuth && window.GwakuriAuth.getSession()) || {}).token || '' })
+      await PushNotifications.createChannel({
+        id: 'dm_notice',
+        name: 'DM 알림',
+        description: '새 DM이 오면 바로 알려드려요',
+        importance: 4,   // NotificationManager.IMPORTANCE_HIGH (헤드업 표시)
+        visibility: 0    // 잠금 화면에서는 내용을 가립니다
       });
-      const r = await res.json();
-      if (r && r.success && Preferences) {
-        Preferences.set({ key: PUSH_SENT_PREFIX + username, value: token }).catch(() => {});
-      }
-    } catch (e) { console.warn('[push-token-send] failed', e); }
+    } catch (e) { console.warn('[dm-channel] failed', e); }
   }
 
-  async function ensurePushRegistration() {
-    if (!PushNotifications) return;
-    try {
-      await ensureFineChannel();
-      await ensureMealChannel();
-      await ensureBoardChannel();
-      let perm = await PushNotifications.checkPermissions();
-      if (perm.receive !== 'granted') {
-        perm = await PushNotifications.requestPermissions();
-      }
-      if (perm.receive !== 'granted') return; // 사용자가 알림 권한을 거부함
-      await PushNotifications.register();
-    } catch (e) { console.warn('[push-reg] failed', e); }
-  }
-
-  if (PushNotifications) {
-    PushNotifications.addListener('registration', (token) => {
-      sendTokenToServer(token && token.value);
-    });
-    PushNotifications.addListener('registrationError', (err) => {
-      console.warn('[push] registration error', err);
-    });
-  }
-
-  ensurePushRegistration();
+  // ── 10) 채널 만들기 ─────────────────────────────────────────────
+  // 알림을 받을지 묻고 이 기기를 서버에 등록하는 일은 notify.js가 합니다.
+  ensureFineChannel();
+  ensureMealChannel();
+  ensureBoardChannel();
+  ensureDmChannel();
 })();
