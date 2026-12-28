@@ -19,12 +19,6 @@
   const STATUS = '.bw-authmsg,.msg,.mp-msg,.mp-profile-hint,.activity-status,.school-message-time,.school-messages-older,.bw-egg-empty,#activity-result-count,#mp-email,#meal-current';
   const WORKING = /중(\.\.\.|…)( \d+%)?$/;
   const WELCOME = 'gwakuriWelcome';
-  const FACTS = [
-    '구리의 원자번호는 29번이에요. 지금 도는 전자도 29개예요.',
-    '구리의 전자는 안쪽부터 2, 8, 18, 1개씩 돌아요.',
-    '혼자 도는 노란 전자 덕분에 구리는 전기가 잘 통해요.',
-    '구리를 불꽃에 넣으면 이 청록빛이 나와요.'
-  ];
 
   const style = document.createElement('style');
   style.textContent = `
@@ -72,7 +66,6 @@
   padding:24px;text-align:center;color:#fff;opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s;}
 .gw-stage .gw-atom{--gw:168px;}
 .gw-stage-text{margin-top:30px;font-size:18px;font-weight:800;letter-spacing:-.02em;}
-.gw-stage-fact{margin-top:8px;min-height:3.2em;max-width:19em;font-size:14px;line-height:1.6;color:rgba(255,255,255,.72);word-break:keep-all;transition:opacity .3s;}
 .gw-on .gw-stage{opacity:1;visibility:visible;transition:opacity .25s;}
 .gw-on .bw-authbox{opacity:0;visibility:hidden;transform:scale(.96);}
 .bw-authbox{transition:opacity .2s,transform .25s;}
@@ -189,46 +182,31 @@
     node.className = 'gw-stage';
     node.setAttribute('role', 'status');
     node.appendChild(atom({ dark: true }));
-    const text = document.createElement('p'), fact = document.createElement('p');
+    const text = document.createElement('p');
     text.className = 'gw-stage-text';
     text.textContent = '\u00a0'; // 글자가 없을 때도 원자가 같은 자리에 있게 합니다.
-    fact.className = 'gw-stage-fact';
-    fact.setAttribute('aria-hidden', 'true');
-    node.append(text, fact);
-    return { node, text, fact };
+    node.appendChild(text);
+    return { node, text };
   }
   function stage(gate){
-    const { node, text, fact } = stageNode();
+    const { node, text } = stageNode();
     gate.appendChild(node);
-    let startedAt = 0, timer = 0, index = 0;
-    function nextFact(){
-      fact.style.opacity = 0;
-      timer = setTimeout(()=>{
-        fact.textContent = FACTS[index++ % FACTS.length];
-        fact.style.opacity = 1;
-        timer = setTimeout(nextFact, 4500);
-      }, 300);
-    }
+    let startedAt = 0;
     return {
       start(message){
         text.textContent = message;
-        fact.textContent = '';
-        index = 0;
         startedAt = Date.now();
         gate.scrollTop = 0;
         gate.classList.add('gw-on');
-        clearTimeout(timer);
-        timer = setTimeout(nextFact, 2500); // 금방 끝나면 읽을거리를 띄우지 않습니다.
       },
       say(message){ text.textContent = message; },
       /** 실패했을 때 입력 카드로 돌아갑니다. 너무 빨리 끝나면 깜빡이지 않게 잠깐 기다립니다. */
       async stop(){
         await new Promise(resolve=>setTimeout(resolve, Math.max(0, 600 - (Date.now() - startedAt))));
-        clearTimeout(timer);
         gate.classList.remove('gw-on');
       },
       /** 성공: 다음 화면이 준비되면 그 위에서 원자가 퍼지며 사라집니다. 기다리는 시간은 늘지 않습니다. */
-      success(){ clearTimeout(timer); try{ sessionStorage.setItem(WELCOME, String(Date.now())); }catch(e){} }
+      success(){ try{ sessionStorage.setItem(WELCOME, String(Date.now())); }catch(e){} }
     };
   }
   function welcome(){
