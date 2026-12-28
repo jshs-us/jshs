@@ -23,7 +23,7 @@ var Security = (function () {
     RAW_EXTENSIONS: ['hwp', 'hwpx', 'cell', 'show', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'txt', 'md',
       'zip', '7z', 'rar', 'json', 'ipynb', 'py', 'c', 'cpp', 'java', 'tex', 'ggb', 'stl'],
     PUBLIC_ACTIONS: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
-    ADMIN_ONLY: ['listUsers', 'setRole', 'setMuted', 'resetPassword', 'kickUser'],
+    ADMIN_ONLY: ['listUsers', 'setRole', 'setStudentId', 'setMuted', 'resetPassword', 'kickUser'],
     // 동시에 여러 번 눌러 제한을 피하면 안 되는 요청은 잠그고 셉니다. 나머지는 서로 기다리지 않습니다.
     STRICT_RATE: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
     FINE_ADMIN_ONLY: ['fineListAll', 'fineCreate', 'fineUpdateStatus']

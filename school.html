@@ -105,6 +105,13 @@
 .school-admin-controls button{cursor:pointer;}
 .school-admin-controls .school-danger{color:#b3432b;border-color:#f0c8c8;}
 .school-role-select{max-width:95px;}
+.school-id-form{margin:0 0 10px 49px;}
+.school-id-form>div{display:flex;flex-wrap:wrap;gap:6px;}
+.school-id-form input{flex:1 1 130px;min-width:0;min-height:40px;border:1px solid var(--line);border-radius:8px;padding:0 10px;font:inherit;font-size:16px;color:var(--ink);background:#fff;}
+.school-id-form button{min-height:40px;border:0;border-radius:8px;padding:0 14px;font:inherit;font-size:13px;font-weight:700;cursor:pointer;background:#eef1f8;color:var(--ink);}
+.school-id-form button[type="submit"]{background:var(--navy);color:#fff;}
+.school-id-form p{margin-top:6px;font-size:12px;line-height:1.5;color:var(--muted);word-break:keep-all;}
+.school-id-form p.err{color:#b3432b;}
 @media(max-width:560px){.school-classes{grid-template-columns:1fr;}.school-class{padding:16px;}}
 @media(max-width:680px){.school-dm-layout{grid-template-columns:minmax(0,1fr);}.school-conversation{min-height:270px;}}
 </style>
@@ -248,6 +255,7 @@
         <option value="teacher"${user.role === 'teacher' ? ' selected' : ''}>선생님</option>
         <option value="admin"${user.role === 'admin' ? ' selected' : ''}>관리자</option>
       </select>
+      ${user.role === 'teacher' ? '' : `<button type="button" data-user-student-id="${escapeAttribute(user.username)}">학번 변경</button>`}
       <button type="button" data-user-mute="${escapeAttribute(user.username)}" data-muted="${user.muted ? '1' : '0'}">${user.muted ? '작성금지 해제' : '작성금지'}</button>
       <button type="button" data-user-reset="${escapeAttribute(user.username)}">비밀번호 초기화</button>
       <button type="button" class="school-danger" data-user-kick="${escapeAttribute(user.username)}">강제 탈퇴</button>
@@ -334,7 +342,58 @@
     }
   }
 
+  /** 회원 아래에 학번 입력 칸을 엽니다. 다시 누르면 닫습니다. */
+  function toggleStudentIdForm(button){
+    const item = button.closest('.school-student-item');
+    const opened = item.querySelector('.school-id-form');
+    if(opened){ opened.remove(); return; }
+    const username = button.dataset.userStudentId;
+    const current = (manageUsers[username.toLowerCase()] || {}).studentId || '';
+    const hint = '비워 두고 저장하면 학번이 지워지고 ‘학급 미등록’으로 옮겨져요.';
+    const form = document.createElement('form');
+    form.className = 'school-id-form';
+    form.noValidate = true;
+    form.innerHTML = `<div><input type="text" maxlength="11" autocomplete="off" placeholder="2026-1-2-03" aria-label="${escapeAttribute(username)} 학번"/>
+      <button type="submit">저장</button><button type="button" data-cancel="1">취소</button></div><p role="status">${hint}</p>`;
+    const input = form.querySelector('input');
+    const save = form.querySelector('[type="submit"]');
+    const message = form.querySelector('p');
+    function say(text, isError){ message.textContent = text; message.className = isError ? 'err' : ''; }
+    input.value = current;
+    form.querySelector('[data-cancel]').addEventListener('click', ()=>form.remove());
+    form.addEventListener('submit', async event=>{
+      event.preventDefault();
+      if(save.disabled) return;
+      const studentId = input.value.trim();
+      if(studentId === current){ form.remove(); return; }
+      if(studentId && !/^\d{4}-[1-3]-[1-4]-\d{2}$/.test(studentId)){
+        say('학번 형식은 2026-1-2-03처럼 입력해주세요. (1~3학년, 1~4반)', true);
+        return;
+      }
+      if(!studentId && !confirm(username + '님의 학번을 지울까요?')) return;
+      save.disabled = true;
+      window.GwakuriLoader.button(save, true);
+      say('저장하고 있어요.');
+      try{
+        const result = await window.GwakuriAuth.call('setStudentId', { targetUsername: username, studentId });
+        if(!result.success) throw new Error(result.message || '학번을 저장하지 못했어요.');
+        if(result.warning) alert(result.warning);
+        await loadRoster();
+      }catch(error){
+        say(error.message || '학번을 저장하지 못했어요.', true);
+        save.disabled = false;
+        window.GwakuriLoader.button(save, false);
+      }
+    });
+    item.appendChild(form);
+    input.focus();
+    input.select();
+  }
+
   function wireStudentManagement(){
+    roster.querySelectorAll('[data-user-student-id]').forEach(button=>{
+      button.addEventListener('click', ()=>toggleStudentIdForm(button));
+    });
     roster.querySelectorAll('[data-user-role]').forEach(select=>{
       select.addEventListener('change', async ()=>{
         const result = await window.GwakuriAuth.call('setRole', {

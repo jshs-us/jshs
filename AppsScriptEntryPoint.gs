@@ -103,6 +103,7 @@ function doPost_original(e) {
     deleteComment: actionMoved_,
     listUsers: actionListUsers_,
     setRole: actionSetRole_,
+    setStudentId: actionSetStudentId_,
     setMuted: actionSetMuted_,
     resetPassword: actionResetPassword_,
     kickUser: actionKickUser_,
@@ -1278,6 +1279,33 @@ function actionSetRole_(p) {
   return syncDmMember_(target) ? result : {
     success: true,
     warning: '권한은 저장했지만 게시판·탐활서에는 반영하지 못했어요. 잠시 후 권한을 다시 선택해주세요.'
+  };
+}
+
+/** 관리자가 학생의 학번을 바로잡습니다. 빈 값이면 학번을 지워 '학급 미등록'으로 돌립니다. */
+function actionSetStudentId_(p) {
+  const target = requiredText_(p.targetUsername, '대상 회원', 30);
+  const studentId = String(p.studentId || '').trim();
+  if (studentId && !isValidStudentId_(studentId)) {
+    throw new Error('학번 형식은 2026-1-2-03처럼 입력해주세요. (1~3학년, 1~4반)');
+  }
+  const result = withWriteLock_(function () {
+    const member = findMember_(target);
+    ensureNotProtectedMember_(member, p.actor);
+    if (normalizeRole_(member.role) === 'teacher') {
+      throw new Error('선생님 계정에는 학번을 등록할 수 없어요.');
+    }
+    const existing = studentId ? findMemberByStudentId_(studentId) : null;
+    if (existing && !sameName_(existing.username, member.username)) {
+      throw new Error('이미 ' + String(existing.username).trim() + '님이 쓰고 있는 학번이에요. 그 회원의 학번을 먼저 고치거나 지워주세요.');
+    }
+    setByHeader_(table_('members'), member.__row, 'studentId', studentId);
+    return { success: true, studentId: studentId };
+  });
+  return syncDmMember_(target) ? result : {
+    success: true,
+    studentId: studentId,
+    warning: '학번은 저장했지만 학생 목록에는 반영하지 못했어요. 잠시 후 다시 저장해주세요.'
   };
 }
 
