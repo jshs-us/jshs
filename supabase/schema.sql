@@ -122,9 +122,13 @@ create table if not exists public.push_devices (
   p256dh text,
   auth text,
   updated_at timestamptz not null default now(),
-  tested_at timestamptz,
   last_result text
 );
+-- 1.9.7 beta에만 있던 시험 알림을 정리합니다.
+alter table public.push_devices drop column if exists tested_at;
+drop function if exists public.push_test(text);
+drop function if exists public.push_result(text);
+drop function if exists public.push_test_targets(uuid);
 create index if not exists push_devices_user_idx on public.push_devices (user_id);
 
 create index if not exists dm_messages_conversation_recent_idx
@@ -1608,38 +1612,6 @@ begin
 end;
 $$;
 
--- 내 기기로 시험 알림을 보냅니다.
-create or replace function public.push_test(p_token text)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  me public.profiles := public.require_member();
-  device uuid;
-begin
-  update public.push_devices d set tested_at = now(), last_result = null
-  where d.token = p_token and d.user_id = me.id
-    and (d.tested_at is null or d.tested_at < now() - interval '10 seconds')
-  returning d.id into device;
-  if device is null then
-    raise exception '잠시 후 다시 눌러주세요.' using errcode = 'P0001';
-  end if;
-  perform public.push_hook(jsonb_build_object('type', 'test', 'id', device));
-end;
-$$;
-
-create or replace function public.push_result(p_token text)
-returns text
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select d.last_result from public.push_devices d where d.token = p_token and d.user_id = auth.uid()
-$$;
-
 -- 아래는 Edge Function push만 부릅니다.
 
 create or replace function public.push_device_json(d public.push_devices)
@@ -1675,16 +1647,6 @@ as $$
   join public.dm_conversations c on c.id = m.conversation_id
   join public.profiles s on s.id = m.sender_id
   where m.id = p_id
-$$;
-
-create or replace function public.push_test_targets(p_id uuid)
-returns jsonb
-language sql
-stable
-security definer
-set search_path = ''
-as $$
-  select coalesce(jsonb_agg(public.push_device_json(d)), '[]'::jsonb) from public.push_devices d where d.id = p_id
 $$;
 
 -- 급식 알림을 받을 앱. 하루에 한 번만 기기 목록을 돌려주고, 그날 다시 부르면 비어 있습니다.
@@ -1777,11 +1739,8 @@ revoke all on function public.dm_message_json(public.dm_messages) from public, a
 revoke all on function public.push_hook(jsonb) from public, anon, authenticated;
 revoke all on function public.push_register(text, text, text, text) from public, anon;
 revoke all on function public.push_unregister(text) from public, anon;
-revoke all on function public.push_test(text) from public, anon;
-revoke all on function public.push_result(text) from public, anon;
 revoke all on function public.push_device_json(public.push_devices) from public, anon, authenticated;
 revoke all on function public.push_dm_targets(uuid) from public, anon, authenticated;
-revoke all on function public.push_test_targets(uuid) from public, anon, authenticated;
 revoke all on function public.push_meal_targets(text) from public, anon, authenticated;
 revoke all on function public.push_report(jsonb) from public, anon, authenticated;
 revoke all on function public.server_setting_init(text, text) from public, anon, authenticated;
@@ -1823,10 +1782,7 @@ grant execute on function public.dm_send(uuid, text, text, text, text, uuid) to 
 grant execute on function public.dm_react(uuid, text) to authenticated;
 grant execute on function public.push_register(text, text, text, text) to authenticated;
 grant execute on function public.push_unregister(text) to authenticated;
-grant execute on function public.push_test(text) to authenticated;
-grant execute on function public.push_result(text) to authenticated;
 grant execute on function public.push_dm_targets(uuid) to service_role;
-grant execute on function public.push_test_targets(uuid) to service_role;
 grant execute on function public.push_meal_targets(text) to service_role;
 grant execute on function public.push_report(jsonb) to service_role;
 grant execute on function public.server_setting_init(text, text) to service_role;

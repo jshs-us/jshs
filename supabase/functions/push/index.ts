@@ -1,7 +1,7 @@
 // 과학구리 알림 보내기 (앱: FCM / 브라우저: Web Push)
 //
 // GET   브라우저가 알림을 켤 때 필요한 공개 키를 돌려줍니다.
-// POST  데이터베이스만 부릅니다(x-push-secret). 새 DM, 평일 아침 급식, 시험 알림을 보냅니다.
+// POST  데이터베이스만 부릅니다(x-push-secret). 새 DM과 평일 아침 급식 알림을 보냅니다.
 //
 // 배포: supabase functions deploy push --no-verify-jwt
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -127,16 +127,6 @@ async function sendMeal(): Promise<void> {
   console.log(`[push] ${date}: 급식 알림 ${devices.length}대`);
 }
 
-async function sendTest(id: string): Promise<void> {
-  await sendAll(await rpc("push_test_targets", { p_id: id }) as Device[], {
-    title: "과학구리",
-    body: "알림이 잘 도착했어요.",
-    route: "mypage.html",
-    channel: "dm_notice",
-    tag: "test",
-  });
-}
-
 /** 길이가 달라도 걸리는 시간이 같게 비교합니다. */
 async function sameText(a: string, b: string): Promise<boolean> {
   const digest = async (text: string) =>
@@ -167,7 +157,6 @@ Deno.serve(async (request: Request): Promise<Response> => {
     }
     const body = await request.json() as { type?: string; id?: string };
     const task = body.type === "dm" ? sendDm(String(body.id))
-      : body.type === "test" ? sendTest(String(body.id))
       : body.type === "meal" ? sendMeal()
       : null;
     if (!task) return reply(400, { success: false });

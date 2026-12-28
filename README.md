@@ -3,7 +3,7 @@
 웹사이트: <https://jshs-us.github.io/jshs/>
 
 ## 버전
-`jshs-us v1.9.7 beta [DM 공감·답장·알림, 읽음·접속 표시]`
+`jshs-us v1.9.7 [DM 공감·답장·알림, 읽음·접속 표시]`
 
 ## 주요 기능
 - 과제 및 최근 과제 미리보기
@@ -77,7 +77,7 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
 - **흐름:** 새 DM이 저장되면 DB가 `pg_net`으로 `push` 함수를 부르고, 함수가 2.5초 뒤에도 읽지 않은 상대의 기기로만 보냅니다. 급식 알림은 `pg_cron`이 평일 7시(한국 시각)에 부르며, 공휴일·대체공휴일이거나 급식표에 그날 메뉴가 없으면 보내지 않습니다. 선거일이나 임시공휴일은 SQL Editor에서 `select server_setting_set('extra_holidays', '2028-04-12, 2028-05-04');`처럼 적어 둡니다.
 - **앱(FCM):** Firebase 콘솔 > 프로젝트 설정 > 서비스 계정에서 새 비공개 키를 만들고, 받은 JSON 파일 내용 전체를 Supabase Edge Functions > Secrets에 `FIREBASE_SERVICE_ACCOUNT`로 넣습니다. 이 파일은 저장소에 올리지 마세요.
 - **브라우저(Web Push):** 필요한 열쇠는 `push` 함수가 처음 실행될 때 만들어 `DM_BRIDGE_SECRET`으로 암호화해 DB에 둡니다. 여럿이 쓰는 컴퓨터를 생각해 메시지 내용은 넣지 않으며, 2주 동안 다시 로그인하지 않은 브라우저에는 보내지 않습니다. `DM_BRIDGE_SECRET`을 바꿨다면 `server_settings`에서 `vapid_keys` 행을 지우고 함수를 다시 배포하세요.
-- **확인:** 마이페이지의 '시험 알림 보내기'가 실패 이유를 보여 줍니다. 자세한 기록은 Supabase의 `push` 함수 Logs에 있습니다.
+- **확인:** 알림이 오지 않으면 Supabase의 `push` 함수 Logs나 `push_devices` 표의 `last_result`에서 실패 이유를 볼 수 있습니다.
 
 ## Apps Script 백엔드 설치
 

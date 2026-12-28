@@ -136,18 +136,6 @@
     return allowed ? 'on' : 'blocked';
   }
 
-  /** 시험 알림을 보내고 서버가 보낸 결과를 돌려줍니다. ('ok' 또는 오류 문구) */
-  async function test() {
-    const token = read(TOKEN_KEY);
-    await api.rpc('push_test', { p_token: token });
-    for (let i = 0; i < 12; i++) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      const result = await api.rpc('push_result', { p_token: token });
-      if (result) return result;
-    }
-    return '알림 서버가 응답하지 않아요.';
-  }
-
   // ── 처음 한 번 묻기 ────────────────────────────────────────────────
   function ask() {
     const style = document.createElement('style');
@@ -208,6 +196,6 @@
     setTimeout(ask, 1200);
   }
 
-  window.GwakuriNotify = { enable, disable, release, status, test, isNative };
+  window.GwakuriNotify = { enable, disable, release, status, isNative };
   start().catch(error => console.warn('[notify]', error && error.message));
 })();
