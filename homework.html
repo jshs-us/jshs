@@ -78,9 +78,11 @@ table.hw-table{
 <script src="native-bridge.js"></script>
 <script src="loader.js"></script>
 <script src="common.js"></script>
+<script defer src="vendor/supabase.js"></script>
+<script defer src="api.js"></script>
 <script>
 const SHEET_ID = "1O67_ZsjapBTwNmskAIdEtiuGhlRbhXJhfy5mu4rLxSE";
-const URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json`;
+const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json`;
 
 function esc(s){ const d=document.createElement('div');d.textContent=String(s??'');return d.innerHTML; }
 
@@ -162,7 +164,7 @@ function renderTable(rows){
     </table>`;
 }
 
-fetch(URL)
+fetch(SHEET_URL)
   .then(r=>r.text())
   .then(raw=>{
     const json = JSON.parse(raw.replace(/^[^(]+\(/,'').replace(/\);?\s*$/,''));

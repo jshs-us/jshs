@@ -36,7 +36,13 @@
 .school-dm-panel,.school-conversation{scroll-margin-top:calc(70px + env(safe-area-inset-top));}
 .school-dm-live{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);margin-left:auto;margin-right:10px;}
 .school-dm-live::before{content:"";width:8px;height:8px;border-radius:50%;background:#c4c9d6;}
-.school-dm-live.on::before{background:#1f8a5c;}
+.school-dm-live.on{display:none;}
+.school-online{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:#1f8a5c;vertical-align:.08em;}
+.school-conversation-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px;}
+.school-conversation-title{min-width:0;overflow-wrap:anywhere;}
+.school-peer-status{flex:none;font-size:12px;color:var(--muted);}
+.school-peer-status.on{color:#1f8a5c;font-weight:700;}
+.school-message-read{color:var(--navy);font-weight:700;}
 .school-dm-threads{display:grid;align-content:start;gap:6px;max-height:440px;overflow-y:auto;}
 .school-thread{width:100%;text-align:left;border:1px solid transparent;border-radius:9px;padding:10px;background:#f7f8fc;color:var(--ink);font:inherit;cursor:pointer;}
 .school-thread.active,.school-thread:hover{border-color:var(--navy);background:#fff;}
@@ -46,7 +52,7 @@
 .school-thread.unread .school-thread-preview{color:var(--ink);font-weight:700;}
 .school-thread-preview{display:block;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;}
 .school-conversation{min-height:320px;border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;}
-.school-conversation-title{font-weight:800;color:var(--navy2);margin-bottom:10px;}
+.school-conversation-title{font-weight:800;color:var(--navy2);}
 .school-messages{display:flex;flex-direction:column;gap:8px;overflow-y:auto;overscroll-behavior:contain;max-height:380px;padding:2px 4px 12px;}
 .school-messages-older{align-self:center;border:1px solid var(--line);border-radius:20px;background:#fff;color:var(--muted);font:inherit;font-size:12px;padding:5px 14px;cursor:pointer;}
 .school-message{max-width:85%;align-self:flex-start;border-radius:12px;background:#eef1f8;padding:9px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;}
@@ -89,7 +95,7 @@
 <main class="bw-page">
   <h1 class="bw-page-title">🏫 우리 학교</h1>
   <p class="bw-page-sub">가입된 학생을 학년과 반별로 확인할 수 있어요.</p>
-  <p class="school-note">학번이 등록되지 않았거나 학급을 확인할 수 없는 회원은 아래 ‘학급 미등록’에 표시돼요. 접속 중 여부는 표시하지 않습니다.</p>
+  <p class="school-note">학번이 등록되지 않았거나 학급을 확인할 수 없는 회원은 아래 ‘학급 미등록’에 표시돼요. DM에서는 메시지를 읽었는지와 지금 접속 중인지가 서로에게 보여요.</p>
   <section class="school-dm-panel" aria-labelledby="school-dm-title">
     <div class="school-class-head">
       <h2 class="school-class-title" id="school-dm-title">💬 DM</h2>
@@ -357,18 +363,20 @@
   let threads = null;            // 대화 목록 (불러오기 전에는 null)
   let active = '';               // 열려 있는 대화 상대의 key
   let threadsRequest = 0;
+  let online = null;             // 지금 접속 중인 상대의 key 모음 (모르면 null)
+  let onlineRequest = 0;
   const rooms = new Map();       // key → { peer, messages, hasMore, loaded, draft, file, queue }
   const elements = new Map();    // 메시지 id → { node, state }
 
   function roomFor(peer){
     const key = keyOf(peer);
     if(!rooms.has(key)){
-      rooms.set(key, { peer, messages: [], hasMore: false, loaded: false, draft: '', file: null, queue: Promise.resolve() });
+      rooms.set(key, { peer, messages: [], hasMore: false, loaded: false, draft: '', file: null, peerReadAt: '', readSent: '', queue: Promise.resolve() });
     }
     return rooms.get(key);
   }
 
-  // 안 읽은 표시는 이 기기에만 저장합니다. 상대방이나 서버에는 읽음 여부를 알리지 않습니다.
+  // 안 읽은 표시는 이 기기에 저장한 시각과 서버에 기록된 시각(다른 기기에서 읽은 것) 중 늦은 쪽을 따릅니다.
   const seenKey = 'gwakuriDmSeen:' + keyOf(session.username);
   let seen = null;
   try{ seen = JSON.parse(localStorage.getItem(seenKey)); }catch(error){}
@@ -396,7 +404,7 @@
       return;
     }
     dmThreads.innerHTML = threads.map(thread=>`<button class="school-thread${keyOf(thread.peer) === active ? ' active' : ''}${isUnread(thread) ? ' unread' : ''}" type="button" data-thread-peer="${escapeAttribute(thread.peer)}">
-      <span class="school-thread-name"><span>${escapeHtml(thread.peer)}</span><span class="school-thread-time">${escapeHtml(formatDate(thread.lastAt))}</span></span>
+      <span class="school-thread-name"><span>${online && online.has(keyOf(thread.peer)) ? '<span class="school-online" role="img" aria-label="접속 중"></span>' : ''}${escapeHtml(thread.peer)}</span><span class="school-thread-time">${escapeHtml(formatDate(thread.lastAt))}</span></span>
       <span class="school-thread-preview">${escapeHtml(thread.preview)}</span>
     </button>`).join('');
   }
@@ -421,21 +429,65 @@
       if(request !== threadsRequest) return;
       threads = result;
       if(!seen || !seen.peers){
-        // 이 기기에서 처음 여는 경우, 지금까지 온 메시지는 읽은 것으로 봅니다.
-        seen = { since: result.length ? result[0].lastAt : new Date(0).toISOString(), peers: {} };
+        // 이 기기에서 처음 여는 경우, 어디까지 읽었는지는 서버에 기록된 시각을 따릅니다.
+        seen = { since: new Date(0).toISOString(), peers: {} };
         saveSeen();
       }
+      if(seen) threads.forEach(thread=>{ if(thread.myReadAt) markSeen(keyOf(thread.peer), thread.myReadAt); });
       const room = rooms.get(active);
-      if(room && room.loaded && !document.hidden) markSeenLatest(room);
+      if(room && room.loaded) markSeenLatest(room);
       renderThreads();
     }catch(error){
       if(request === threadsRequest && !(quiet && threads)) dmThreads.innerHTML = `<p class="school-empty">${escapeHtml(error.message)}</p>`;
     }
   }
 
+  // 대화창이 열려 있어도 다른 창을 보고 있거나 학생 목록까지 내려가 있으면 읽은 것이 아닙니다.
+  let windowBlurred = false;
+  function isReading(){
+    const list = document.getElementById('school-messages');
+    if(!list || document.hidden || windowBlurred) return false;
+    const box = list.getBoundingClientRect();
+    return box.bottom > 70 && box.top < window.innerHeight;
+  }
+
+  /** 지금 보고 있는 대화라면 마지막으로 받은 메시지까지 읽은 것으로 하고 상대에게 알립니다. */
   function markSeenLatest(room){
+    if(keyOf(room.peer) !== active || !isReading()) return;
     const received = room.messages.filter(message=>!message.fromMe);
-    if(received.length) markSeen(keyOf(room.peer), received[received.length - 1].createdAt);
+    if(!received.length) return;
+    const at = received[received.length - 1].createdAt;
+    markSeen(active, at);
+    if(timeOf(at) <= timeOf(room.readSent)) return;
+    const before = room.readSent;
+    room.readSent = at;
+    dm.read(room.peer, at).catch(()=>{ if(room.readSent === at) room.readSent = before; }); // 다음에 다시 알립니다.
+  }
+  function catchUp(){
+    const room = rooms.get(active);
+    if(!room || !room.loaded) return;
+    markSeenLatest(room);
+    renderThreads();
+  }
+
+  // ── 상대의 접속 상태 ──
+  function renderOnline(){
+    const label = document.getElementById('school-peer-status');
+    const isOnline = !!online && online.has(active);
+    if(label){
+      label.classList.toggle('on', isOnline);
+      label.innerHTML = !online ? '' : isOnline ? '<span class="school-online" aria-hidden="true"></span>접속 중' : '접속 안 함';
+    }
+    renderThreads();
+  }
+  async function loadOnline(){
+    const request = ++onlineRequest;
+    const room = rooms.get(active);
+    let names = null;
+    try{ names = new Set((await dm.online(room && room.peer)).map(keyOf)); }catch(error){}
+    if(request !== onlineRequest) return;
+    online = names; // 확인하지 못했으면 짐작해서 보여 주지 않습니다.
+    renderOnline();
   }
 
   /** 메시지를 id 기준으로 합칩니다. 보내는 중이거나 실패한 메시지는 항상 맨 아래에 둡니다. */
@@ -446,13 +498,14 @@
       (a.state ? 1 : 0) - (b.state ? 1 : 0) || timeOf(a.createdAt) - timeOf(b.createdAt));
   }
 
-  function messageNode(message){
+  function messageNode(message, isRead){
     const node = document.createElement('div');
     node.className = `school-message${message.fromMe ? ' mine' : ''}${message.state ? ' ' + message.state : ''}`;
     const status = message.state === 'failed' ? message.error
       : message.state === 'sending' ? message.progress || '보내는 중...' : formatDate(message.createdAt);
+    const readMark = isRead ? ' · <span class="school-message-read">읽음</span>' : '';
     const pendingFile = message.file && !message.fileUrl ? `<div class="school-message-attachment">📎 ${escapeHtml(message.file.name)}</div>` : '';
-    node.innerHTML = `${attachmentMarkup(message)}${pendingFile}${escapeHtml(message.content)}<span class="school-message-time">${escapeHtml(status)}</span>${
+    node.innerHTML = `${attachmentMarkup(message)}${pendingFile}${escapeHtml(message.content)}<span class="school-message-time">${escapeHtml(status)}${readMark}</span>${
       message.state === 'failed' ? `<div class="school-message-actions">
         <button type="button" data-retry="${message.id}">다시 보내기</button>
         <button type="button" data-discard="${message.id}">삭제</button></div>` : ''}`;
@@ -473,11 +526,13 @@
     older.textContent = '이전 메시지 더 보기';
 
     const wanted = room.hasMore ? [older] : [];
+    const readTo = timeOf(room.peerReadAt);
     room.messages.forEach(message=>{
-      const state = [message.state, message.progress, message.error, message.createdAt, message.fileUrl].join('|');
+      const isRead = message.fromMe && !message.state && timeOf(message.createdAt) <= readTo;
+      const state = [isRead, message.state, message.progress, message.error, message.createdAt, message.fileUrl].join('|');
       let entry = elements.get(message.id);
       if(!entry || entry.state !== state){
-        entry = { node: messageNode(message), state };
+        entry = { node: messageNode(message, isRead), state };
         elements.set(message.id, entry);
       }
       wanted.push(entry.node);
@@ -515,9 +570,10 @@
       }
       if(!room.loaded || !connected || !result.hasMore) room.hasMore = result.hasMore;
       mergeMessages(room, result.messages);
+      if(timeOf(result.peerReadAt) > timeOf(room.peerReadAt)) room.peerReadAt = result.peerReadAt;
       room.loaded = true;
       if(key !== active) return;
-      if(!document.hidden) markSeenLatest(room);
+      markSeenLatest(room);
       renderMessages(forceBottom);
       renderThreads();
       showStatus('');
@@ -532,7 +588,7 @@
     const room = roomFor(peer);
     active = keyOf(peer);
     elements.clear();
-    dmConversation.innerHTML = `<h3 class="school-conversation-title">${escapeHtml(room.peer)}님과의 DM</h3>
+    dmConversation.innerHTML = `<div class="school-conversation-head"><h3 class="school-conversation-title">${escapeHtml(room.peer)}님과의 DM</h3><span class="school-peer-status" id="school-peer-status"></span></div>
       <div class="school-messages" id="school-messages" role="log" aria-live="polite"></div>
       <form class="school-dm-form" id="school-dm-form">
         <div class="school-dm-compose">
@@ -550,7 +606,8 @@
     wireForm(room);
     renderMessages(true);
     if(room.loaded) markSeenLatest(room);
-    renderThreads();
+    renderOnline();
+    loadOnline();
     // 학생 목록이나 휴대폰 화면에서 눌렀을 때 대화창이 화면 밖에 있으면 보이는 곳으로 옮깁니다.
     const target = window.matchMedia('(max-width:680px)').matches ? dmConversation : dmPanel;
     const box = target.getBoundingClientRect();
@@ -635,7 +692,7 @@
     }
     touchThread(peer, message);
     if(room && keyOf(peer) === active){
-      if(!document.hidden) markSeenLatest(room);
+      markSeenLatest(room);
       renderMessages(message.fromMe);
     }
     renderThreads();
@@ -657,8 +714,18 @@
     if(keyOf(room.peer) === active) renderMessages();
   }
 
+  /** 상대가 읽었거나(byMe=false), 내가 다른 기기에서 읽었을 때 */
+  function onRead({ peer, byMe, at }){
+    if(byMe){ markSeen(keyOf(peer), at); renderThreads(); return; }
+    const room = rooms.get(keyOf(peer));
+    if(!room || timeOf(at) <= timeOf(room.peerReadAt)) return;
+    room.peerReadAt = at;
+    if(keyOf(peer) === active) renderMessages();
+  }
+
   function resync(){
     loadThreads(true);
+    loadOnline();
     const room = rooms.get(active);
     if(room) refreshRoom(room);
   }
@@ -699,9 +766,24 @@
     document.getElementById('school-dm-refresh').addEventListener('click', resync);
     dm.on('message', event=>receive(event.peer, event.message));
     dm.on('resync', resync);
+    dm.on('read', onRead);
+    dm.on('presence', event=>{
+      if(!online) return;
+      onlineRequest++; // 이 소식보다 먼저 물어본 답이 늦게 와서 덮어쓰지 않게 합니다.
+      online[event.online ? 'add' : 'delete'](keyOf(event.peer));
+      renderOnline();
+    });
+    setInterval(()=>{ if(!document.hidden) loadOnline(); }, 30000);
+    window.addEventListener('blur', ()=>{ windowBlurred = true; });
+    ['focus', 'pointerdown', 'keydown'].forEach(type=>window.addEventListener(type, ()=>{
+      if(windowBlurred){ windowBlurred = false; catchUp(); }
+    }, true));
+    document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) windowBlurred = false; });
+    let scrollTimer = 0;
+    window.addEventListener('scroll', ()=>{ clearTimeout(scrollTimer); scrollTimer = setTimeout(catchUp, 200); }, { passive: true });
     dm.on('status', live=>{
       dmLive.classList.toggle('on', live);
-      dmLive.textContent = live ? '실시간' : '재연결 중';
+      dmLive.textContent = live ? '' : '다시 연결하는 중'; // 내 연결에 문제가 있을 때만 보입니다.
     });
     loadThreads();
     dm.start();

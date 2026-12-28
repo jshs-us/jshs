@@ -71,6 +71,9 @@ create table if not exists public.dm_conversations (
 );
 
 alter table public.dm_conversations add column if not exists last_sender_id uuid;
+-- 각자 어느 메시지까지 읽었는지. (상대가 보낸 메시지의 시각)
+alter table public.dm_conversations add column if not exists read_at_a timestamptz;
+alter table public.dm_conversations add column if not exists read_at_b timestamptz;
 
 create index if not exists dm_conversations_user_a_recent_idx
   on public.dm_conversations (user_a, last_message_at desc);
@@ -101,6 +104,14 @@ create index if not exists dm_messages_conversation_recent_idx
   on public.dm_messages (conversation_id, created_at desc, id desc);
 create index if not exists dm_messages_sender_recent_idx
   on public.dm_messages (sender_id, created_at desc);
+
+-- 지금 접속 중인 화면. 화면을 보고 있는 동안 30초마다 갱신되고, 75초 동안 소식이 없으면 나간 것으로 봅니다.
+create table if not exists public.member_presence (
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  client uuid not null,
+  seen_at timestamptz not null default now(),
+  primary key (user_id, client)
+);
 
 -- 게시판. 글쓴이가 탈퇴해도 글은 남고, 같은 이름으로 새로 가입한 사람의 글이 되지 않습니다.
 create table if not exists public.posts (
@@ -198,13 +209,14 @@ alter table public.dm_conversations enable row level security;
 alter table public.dm_messages enable row level security;
 alter table public.member_credentials enable row level security; -- 정책이 없으므로 아무도 직접 읽지 못합니다.
 alter table public.login_attempts enable row level security;
+alter table public.member_presence enable row level security;
 alter table public.server_settings enable row level security;
 alter table public.posts enable row level security;
 alter table public.post_comments enable row level security;
 alter table public.post_likes enable row level security;
 alter table public.activities enable row level security;
 -- 게시판과 탐활서도 표에 직접 접근할 수 없고, 권한을 검사하는 아래 함수로만 읽고 씁니다.
-revoke all on table public.member_credentials, public.login_attempts, public.server_settings,
+revoke all on table public.member_credentials, public.login_attempts, public.server_settings, public.member_presence,
   public.posts, public.post_comments, public.post_likes, public.activities
   from public, anon, authenticated;
 
@@ -429,7 +441,8 @@ begin
       'image', p.profile_image_url,
       'preview', c.last_message_preview,
       'last_at', c.last_message_at,
-      'last_from_me', c.last_sender_id = auth.uid()
+      'last_from_me', c.last_sender_id = auth.uid(),
+      'my_read_at', case when c.user_a = auth.uid() then c.read_at_a else c.read_at_b end
     ) order by c.last_message_at desc)
     from public.dm_conversations c
     join public.profiles p
@@ -458,6 +471,7 @@ declare
   peer_name text;
   page_size integer := least(greatest(coalesce(p_limit, 50), 1), 100);
   conversation uuid;
+  peer_read timestamptz;
   rows jsonb;
 begin
   if not public.dm_is_member() then
@@ -470,7 +484,8 @@ begin
     raise exception 'DM_PEER_NOT_FOUND' using errcode = 'P0001';
   end if;
 
-  select c.id into conversation from public.dm_conversations c
+  select c.id, case when c.user_a = peer_id then c.read_at_a else c.read_at_b end
+  into conversation, peer_read from public.dm_conversations c
   where c.user_a = least(auth.uid(), peer_id) and c.user_b = greatest(auth.uid(), peer_id);
 
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -494,8 +509,138 @@ begin
   return jsonb_build_object(
     'peer', peer_name,
     'messages', rows,
-    'has_more', jsonb_array_length(rows) = page_size
+    'has_more', jsonb_array_length(rows) = page_size,
+    'peer_read_at', peer_read
   );
+end;
+$$;
+
+-- p_at까지 온 상대의 메시지를 읽었다고 기록하고, 상대와 내 다른 기기에 알립니다.
+create or replace function public.dm_read(p_peer text, p_at timestamptz)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+  peer public.profiles;
+  conversation public.dm_conversations;
+  read_to timestamptz;
+  already timestamptz;
+  payload jsonb;
+begin
+  select * into peer from public.profiles p
+  where lower(p.username) = lower(btrim(coalesce(p_peer, ''))) and p.managed and p.id <> me.id;
+  select * into conversation from public.dm_conversations c
+  where c.user_a = least(me.id, peer.id) and c.user_b = greatest(me.id, peer.id)
+  for update;
+  if conversation.id is null then
+    return;
+  end if;
+
+  -- 화면이 보낸 시각을 그대로 믿지 않고, 실제로 받은 메시지의 시각까지만 기록합니다.
+  select max(m.created_at) into read_to from public.dm_messages m
+  where m.conversation_id = conversation.id and m.sender_id = peer.id and m.created_at <= p_at;
+  already := case when conversation.user_a = me.id then conversation.read_at_a else conversation.read_at_b end;
+  if read_to is null or read_to <= already then
+    return;
+  end if;
+
+  update public.dm_conversations c
+  set read_at_a = case when c.user_a = me.id then read_to else c.read_at_a end,
+      read_at_b = case when c.user_b = me.id then read_to else c.read_at_b end
+  where c.id = conversation.id;
+
+  payload := jsonb_build_object('reader', me.username, 'peer', peer.username, 'at', read_to);
+  begin
+    perform realtime.send(payload, 'read', 'dm:' || peer.id::text, true);
+    perform realtime.send(payload, 'read', 'dm:' || me.id::text, true);
+  exception when others then
+    raise warning 'DM read broadcast failed: %', sqlerrm;
+  end;
+end;
+$$;
+
+create or replace function public.member_online(p_user uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.member_presence s
+    where s.user_id = p_user and s.seen_at > now() - interval '75 seconds'
+  )
+$$;
+
+-- 이 화면을 보고 있는지(p_here) 알립니다. 접속 상태가 바뀌면, 접속 중인 대화 상대에게만 바로 알려 줍니다.
+create or replace function public.presence_ping(p_client uuid, p_here boolean)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+  was_online boolean;
+  is_online boolean;
+  partner uuid;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('presence:' || me.id::text, 0));
+  was_online := public.member_online(me.id);
+
+  delete from public.member_presence s
+  where s.user_id = me.id and (s.seen_at < now() - interval '5 minutes' or (s.client = p_client and not p_here));
+  if p_here then
+    insert into public.member_presence (user_id, client, seen_at) values (me.id, p_client, now())
+    on conflict (user_id, client) do update set seen_at = excluded.seen_at;
+  end if;
+
+  is_online := public.member_online(me.id);
+  if is_online = was_online then
+    return;
+  end if;
+  begin
+    for partner in
+      select case when c.user_a = me.id then c.user_b else c.user_a end
+      from public.dm_conversations c
+      where (c.user_a = me.id or c.user_b = me.id) and c.last_message_at is not null
+    loop
+      if public.member_online(partner) then
+        perform realtime.send(jsonb_build_object('user', me.username, 'online', is_online),
+          'presence', 'dm:' || partner::text, true);
+      end if;
+    end loop;
+  exception when others then
+    raise warning 'Presence broadcast failed: %', sqlerrm;
+  end;
+end;
+$$;
+
+-- 지금 접속 중인 사람의 이름. 나와 대화한 적이 있는 사람과, 지금 대화창을 연 상대(p_peer)만 알려 줍니다.
+create or replace function public.dm_online(p_peer text default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles := public.require_member();
+begin
+  return coalesce((
+    select jsonb_agg(p.username)
+    from public.profiles p
+    where p.managed and p.id <> me.id and public.member_online(p.id)
+      and (lower(p.username) = lower(btrim(coalesce(p_peer, '')))
+        or exists (
+          select 1 from public.dm_conversations c
+          where c.user_a = least(me.id, p.id) and c.user_b = greatest(me.id, p.id)
+            and c.last_message_at is not null
+        ))
+  ), '[]'::jsonb);
 end;
 $$;
 
@@ -1268,6 +1413,10 @@ revoke all on function public.dm_is_member() from public, anon;
 revoke all on function public.dm_send(uuid, text, text, text, text) from public, anon;
 revoke all on function public.dm_threads() from public, anon;
 revoke all on function public.dm_history(text, timestamptz, uuid, integer) from public, anon;
+revoke all on function public.dm_read(text, timestamptz) from public, anon;
+revoke all on function public.dm_online(text) from public, anon;
+revoke all on function public.presence_ping(uuid, boolean) from public, anon;
+revoke all on function public.member_online(uuid) from public, anon, authenticated;
 revoke all on function public.dm_find_member(text) from public, anon, authenticated;
 revoke all on function public.member_set_credential(text, text) from public, anon, authenticated;
 revoke all on function public.member_login(text, text, text, text) from public, anon, authenticated;
@@ -1299,6 +1448,9 @@ grant execute on function public.dm_is_member() to authenticated;
 grant execute on function public.dm_send(uuid, text, text, text, text) to authenticated;
 grant execute on function public.dm_threads() to authenticated;
 grant execute on function public.dm_history(text, timestamptz, uuid, integer) to authenticated;
+grant execute on function public.dm_read(text, timestamptz) to authenticated;
+grant execute on function public.dm_online(text) to authenticated;
+grant execute on function public.presence_ping(uuid, boolean) to authenticated;
 grant execute on function public.dm_find_member(text) to service_role;
 grant execute on function public.member_save(uuid, jsonb) to service_role;
 grant execute on function public.member_import_credentials(jsonb) to service_role;

@@ -126,7 +126,29 @@
     return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
   }
 
-  window.GwakuriApi = { client, session, ready, rpc, newId, onRenew(handler) { renewHandlers.push(handler); } };
+  // ── 접속 상태 알리기 ───────────────────────────────────────────────
+  // 화면을 보고 있는 동안 30초마다 알립니다. 다른 앱이나 탭으로 가면 15초 뒤 나간 것으로 하고,
+  // 창을 그냥 닫으면 서버가 75초 뒤에 나간 것으로 봅니다.
+  const HERE_KEY = 'presenceClient';
+  let awayTimer = null;
+  let here = '';
+  try {
+    here = sessionStorage.getItem(HERE_KEY) || newId();
+    sessionStorage.setItem(HERE_KEY, here); // 화면을 옮겨 다녀도 같은 접속으로 셉니다.
+  } catch (error) { here = here || newId(); }
+
+  function ping(isHere) {
+    return rpc('presence_ping', { p_client: here, p_here: isHere }).catch(() => {}); // 실패해도 다른 기능은 그대로 씁니다.
+  }
+  setInterval(() => { if (!document.hidden) ping(true); }, 30000);
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(awayTimer);
+    if (document.hidden) awayTimer = setTimeout(() => ping(false), 15000);
+    else ping(true);
+  });
+  if (!document.hidden) ping(true);
+
+  window.GwakuriApi = { client, session, ready, rpc, newId, leave() { return ping(false); }, onRenew(handler) { renewHandlers.push(handler); } };
 
   ready().catch(() => {}); // 화면이 그려지는 동안 미리 연결해 둡니다.
 })();

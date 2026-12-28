@@ -12,8 +12,9 @@
   const STALE_AFTER_MS = 20000;       // 이보다 오래 숨어 있었으면 돌아왔을 때 새로 연결합니다.
 
   // ── 이벤트 ─────────────────────────────────────────────────────────
-  // message: 새 메시지 / resync: 놓친 메시지가 있을 수 있으니 다시 읽기 / status: 실시간 연결 여부
-  const handlers = { message: [], resync: [], status: [] };
+  // message: 새 메시지 / read: 누가 어디까지 읽었는지 / presence: 대화 상대의 접속 여부가 바뀜
+  // resync: 놓친 메시지가 있을 수 있으니 다시 읽기 / status: 실시간 연결 여부
+  const handlers = { message: [], read: [], presence: [], resync: [], status: [] };
   function emit(type, value) {
     handlers[type].forEach(handler => {
       try { handler(value); } catch (error) { console.error('[DM]', error); }
@@ -94,6 +95,16 @@
           const fromMe = same(row.sender, session.username);
           emit('message', { peer: fromMe ? row.recipient : row.sender, message: toMessage(row, fromMe) });
         })
+        .on('broadcast', { event: 'read' }, event => {
+          const row = event.payload;
+          if (!row || !row.at) return;
+          const byMe = same(row.reader, session.username);
+          emit('read', { peer: byMe ? row.peer : row.reader, byMe, at: row.at });
+        })
+        .on('broadcast', { event: 'presence' }, event => {
+          const row = event.payload;
+          if (row && row.user) emit('presence', { peer: row.user, online: !!row.online });
+        })
         .subscribe(status => {
           if (id !== listenId) return;
           if (status === 'SUBSCRIBED') {
@@ -138,7 +149,7 @@
     async threads() {
       return (await rpc('dm_threads', {})).map(row => ({
         peer: row.peer, image: row.image || '', preview: row.preview || '',
-        lastAt: row.last_at, lastFromMe: !!row.last_from_me
+        lastAt: row.last_at, lastFromMe: !!row.last_from_me, myReadAt: row.my_read_at || ''
       }));
     },
 
@@ -148,10 +159,16 @@
         { p_peer: peer }, before ? { p_before_at: before.createdAt, p_before_id: before.id } : {}
       )));
       return {
-        peer: result.peer, hasMore: result.has_more,
+        peer: result.peer, hasMore: result.has_more, peerReadAt: result.peer_read_at || '',
         messages: result.messages.map(row => toMessage(row, row.from_me))
       };
     },
+
+    /** at 시각까지 온 메시지를 읽었다고 상대에게 알립니다. */
+    read(peer, at) { return rpc('dm_read', { p_peer: peer, p_at: at }); },
+
+    /** 지금 접속 중인 사람들의 이름. 대화한 적이 있는 사람과 peer만 나옵니다. */
+    online(peer) { return rpc('dm_online', { p_peer: peer || null }); },
 
     /** id는 화면이 만든 UUID입니다. 같은 id로 다시 보내도 메시지는 하나만 저장됩니다. */
     async send(peer, message) {
