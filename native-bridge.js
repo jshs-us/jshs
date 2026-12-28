@@ -117,16 +117,15 @@
 
   // ── 8) 알림 채널(카테고리) 정의 ────────────────────────────────
   // 채널을 미리 만들어두지 않으면 안드로이드가 모든 알림을 시스템 기본
-  // "Default" 채널 하나로 묶어버려서, 사용자가 급식 알림/벌금 알림을
-  // 따로 켜고 끌 수 없습니다. 두 종류를 서로 다른 채널로 분리합니다.
+  // "Default" 채널 하나로 묶어버려서, 사용자가 급식 알림과 DM 알림을
+  // 따로 켜고 끌 수 없습니다. 종류마다 다른 채널로 분리합니다.
   //
   // ⚠ 급식 알림은 더 이상 기기에서 "매일 8:05에 무조건" 예약하지 않습니다.
   // (그렇게 하면 급식 정보가 없는 날에도 알림이 옵니다.) 대신 서버(Supabase의
   // push 함수)가 평일 아침 7시에 급식 시트를 확인해서, 정보가 있는 날에만
-  // 이 채널로 푸시를 보냅니다. 그래서 두 알림 다 PushNotifications
+  // 이 채널로 푸시를 보냅니다. 그래서 PushNotifications
   // 플러그인으로 채널을 만듭니다.
   const MEAL_CHANNEL_ID = 'meal_reminder';
-  const FINE_CHANNEL_ID = 'fine_notice';
   const BOARD_CHANNEL_ID = 'board_notice';
 
   async function ensureMealChannel() {
@@ -142,22 +141,10 @@
     } catch (e) { console.warn('[meal-channel] failed', e); }
   }
 
-  // 푸시 알림(벌금)용 채널 — PushNotifications 플러그인으로 생성
-  // ⚠ 이 채널이 기기에 미리 만들어져 있어야, 서버(Apps Script)가 FCM으로
-  // 보낼 때 payload에 channelId: 'fine_notice' 를 넣었을 때 실제로 이
-  // 채널로 알림이 들어옵니다. (서버 쪽에서 channelId를 안 보내면 계속
-  // Default로 들어가니, 이 부분은 Apps Script 코드도 같이 확인해야 합니다.)
-  async function ensureFineChannel() {
-    if (!PushNotifications || !PushNotifications.createChannel) return;
-    try {
-      await PushNotifications.createChannel({
-        id: FINE_CHANNEL_ID,
-        name: '벌금 알림',
-        description: '벌금이 부과되면 바로 알려드려요',
-        importance: 4,   // NotificationManager.IMPORTANCE_HIGH (헤드업 표시)
-        visibility: 1
-      });
-    } catch (e) { console.warn('[fine-channel] failed', e); }
+  // 없어진 벌금 기능의 알림 채널이 예전 앱을 쓰던 휴대폰 설정에 남지 않게 지웁니다.
+  async function removeFineChannel() {
+    if (!PushNotifications || !PushNotifications.deleteChannel) return;
+    try { await PushNotifications.deleteChannel({ id: 'fine_notice' }); } catch (e) { /* 없으면 그만입니다 */ }
   }
 
   async function ensureBoardChannel() {
@@ -173,7 +160,7 @@
     } catch (e) { console.warn('[board-channel] failed', e); }
   }
 
-  // 푸시 알림을 탭했을 때: data.route로 이동 (급식/벌금 알림 공통)
+  // 푸시 알림을 탭했을 때: data.route로 이동 (모든 알림 공통)
   if (PushNotifications) {
     PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
       const route = action && action.notification && action.notification.data && action.notification.data.route;
@@ -199,7 +186,7 @@
 
   // ── 10) 채널 만들기 ─────────────────────────────────────────────
   // 알림을 받을지 묻고 이 기기를 서버에 등록하는 일은 notify.js가 합니다.
-  ensureFineChannel();
+  removeFineChannel();
   ensureMealChannel();
   ensureBoardChannel();
   ensureDmChannel();

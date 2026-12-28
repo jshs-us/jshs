@@ -5,7 +5,6 @@ var Security = (function () {
     CODE_TTL_SEC: 60 * 10,
     CODE_MAX_TRIES: 5,
     ALLOWED_EMAIL_DOMAINS: ['ai.jne.kr'],
-    FINE_ADMINS: ['서준혁', '정의찬'],
     RATE: {
       login: { limit: 8, windowSec: 300 },
       signup: { limit: 5, windowSec: 3600 },
@@ -15,7 +14,6 @@ var Security = (function () {
       updateStudentId: { limit: 5, windowSec: 60 },
       getDmSession: { limit: 20, windowSec: 300 },
       ensureDmPeer: { limit: 30, windowSec: 300 },
-      fineSubmitProof: { limit: 10, windowSec: 3600 },
       eggSubmitScore: { limit: 30, windowSec: 600 },
       _default: { limit: 120, windowSec: 60 }
     },
@@ -25,8 +23,7 @@ var Security = (function () {
     PUBLIC_ACTIONS: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
     ADMIN_ONLY: ['listUsers', 'setRole', 'setStudentId', 'setMuted', 'resetPassword', 'kickUser'],
     // 동시에 여러 번 눌러 제한을 피하면 안 되는 요청은 잠그고 셉니다. 나머지는 서로 기다리지 않습니다.
-    STRICT_RATE: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode'],
-    FINE_ADMIN_ONLY: ['fineListAll', 'fineCreate', 'fineUpdateStatus']
+    STRICT_RATE: ['login', 'signup', 'requestEmailCode', 'verifyEmailCode']
   };
 
   function properties_() {
@@ -283,7 +280,7 @@ var Security = (function () {
   function uploadSignature_(params, user) {
     var properties = properties_();
     var purpose = String(params.purpose || 'board');
-    if (purpose !== 'board' && purpose !== 'fine' && purpose !== 'profile' && purpose !== 'dm') {
+    if (purpose !== 'board' && purpose !== 'profile' && purpose !== 'dm') {
       return { success: false, message: '업로드 용도가 올바르지 않아요.' };
     }
     var prefix = 'CLOUDINARY_' + purpose.toUpperCase() + '_';
@@ -296,16 +293,7 @@ var Security = (function () {
     if ((purpose === 'board' || purpose === 'dm') && user.muted) {
       return { success: false, message: '작성 금지 상태예요.', code: 'MUTED' };
     }
-    var folder;
-    if (purpose === 'fine') {
-      var fineId = String(params.id || '').trim();
-      if (!fineId || !canUploadFineProof_(user.username, fineId)) {
-        return { success: false, message: '본인에게 부과된 미납 벌금이 있어야 인증사진을 올릴 수 있어요.' };
-      }
-      folder = fineUploadFolder_(user.username, fineId);
-    } else {
-      folder = userUploadFolder_(purpose, user.username);
-    }
+    var folder = userUploadFolder_(purpose, user.username);
     // Cloudinary는 한글·오피스 같은 일반 파일의 확장자를 저장 이름에서만 가져옵니다.
     // 붙이지 않으면 받은 파일이 확장자 없이 저장되어 열리지 않습니다.
     var extension = (/\.([A-Za-z0-9]{1,8})$/.exec(String(params.fileName || '')) || ['', ''])[1].toLowerCase();
@@ -351,9 +339,6 @@ var Security = (function () {
     }
     if (user) {
       if (CONFIG.ADMIN_ONLY.indexOf(action) >= 0 && user.role !== 'admin') {
-        return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
-      }
-      if (CONFIG.FINE_ADMIN_ONLY.indexOf(action) >= 0 && CONFIG.FINE_ADMINS.indexOf(user.username) < 0) {
         return { ok: false, response: { success: false, message: '권한이 없어요.', code: 'FORBIDDEN' } };
       }
       if (!isPublic) {

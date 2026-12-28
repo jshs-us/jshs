@@ -3,7 +3,7 @@
 웹사이트: <https://jshs-us.github.io/jshs/>
 
 ## 버전
-`jshs-us v2.0.0 beta [DM 기록 보관]`
+`jshs-us v2.0.1 [벌금 기능 삭제]`
 
 ## 주요 기능
 - 과제 및 최근 과제 미리보기
@@ -54,7 +54,7 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
 | DM(최근 7~10일), 게시판, 탐활서 | Supabase | Supabase (`api.js`) |
 | 그보다 오래된 DM | Google Sheets(암호화) | `dm-archive` 함수 |
 | 알림 받을 기기 | Supabase | Supabase (`notify.js`), 발송은 `push` 함수 |
-| 벌금, 이스터에그 | Google Sheets | Apps Script |
+| 이스터에그 | Google Sheets | Apps Script |
 
 - **로그인:** `member-login` 함수가 비밀번호를 비밀키로 변환한 뒤 bcrypt 해시와 비교합니다. 시트의 기존 해시(v2)는 bcrypt로 한 번 더 감싸 옮기고, 첫 로그인 때 새 형식으로 바꿉니다. 아이디당 5분에 8번 틀리면 잠깁니다. 실패하거나 멈추면 기존 Apps Script 로그인으로 자동 전환됩니다.
 - **권한:** 게시판·탐활서·DM은 표에 직접 접근할 수 없고, 로그인한 회원과 권한을 검사하는 DB 함수로만 읽고 씁니다.
@@ -97,14 +97,14 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
    - `CLOUDINARY_CLOUD_NAME`
    - `CLOUDINARY_API_KEY`
    - `CLOUDINARY_API_SECRET`
-   - 또는 `CLOUDINARY_BOARD_CLOUD_NAME`, `CLOUDINARY_BOARD_API_KEY`, `CLOUDINARY_BOARD_API_SECRET`, `CLOUDINARY_FINE_CLOUD_NAME`, `CLOUDINARY_FINE_API_KEY`, `CLOUDINARY_FINE_API_SECRET`, `CLOUDINARY_PROFILE_CLOUD_NAME`, `CLOUDINARY_PROFILE_API_KEY`, `CLOUDINARY_PROFILE_API_SECRET`, `CLOUDINARY_DM_CLOUD_NAME`, `CLOUDINARY_DM_API_KEY`, `CLOUDINARY_DM_API_SECRET`
+   - 또는 `CLOUDINARY_BOARD_CLOUD_NAME`, `CLOUDINARY_BOARD_API_KEY`, `CLOUDINARY_BOARD_API_SECRET`, `CLOUDINARY_PROFILE_CLOUD_NAME`, `CLOUDINARY_PROFILE_API_KEY`, `CLOUDINARY_PROFILE_API_SECRET`, `CLOUDINARY_DM_CLOUD_NAME`, `CLOUDINARY_DM_API_KEY`, `CLOUDINARY_DM_API_SECRET`
 3. Apps Script 편집기에서 `authorizeBackend`, `setupSecurityOnce`, `setupBackend`, `setupInactivityMaintenance`를 각각 한 번 실행해 스프레드시트·메일 권한, 토큰 비밀키, 비활성 계정 점검 트리거를 준비합니다. 비활성 계정 점검은 매일 실행되며, 마지막 로그인 후 3개월·5개월 시점에 이메일을 보내고 6개월 시점에 계정을 삭제합니다. 기존 회원은 과거 로그인 시각을 알 수 없으므로 최초 트리거 설정 시점부터 비활성 기간을 계산해 기존 활동 회원이 잘못 삭제되지 않게 합니다. 최초 관리자와 마지막 관리자는 자동 삭제 대상에서 보호됩니다. `setupBackend`는 기존 탭을 확인하고 필요한 보조 열을 추가하며, 기존 `앱_...` 탭 데이터는 표준 탭으로 중복 없이 복사합니다. 원본 탭과 기존 행은 삭제하지 않습니다.
 4. 웹 앱으로 배포할 때 실행 주체는 소유자, 호출 권한은 사이트에서 요청을 보낼 수 있는 범위로 설정합니다. 웹 앱 호출은 `Security.gs`의 토큰·역할 검사를 거칩니다. 배포된 `/exec` 주소를 [config.js](./config.js)의 `SCRIPT_URL`에 반영하세요.
 5. 회원가입 후 `BOOTSTRAP_ADMIN_USERNAME` 스크립트 속성에 해당 계정명을 임시로 설정하고 `bootstrapFounder`를 실행합니다. 최초 관리자가 이미 지정되어 있으면 다시 지정할 수 없습니다.
 6. 새 비밀번호는 평문으로 저장하지 않습니다. `passwordSalt`와 `passwordHash`에 솔트와 해시를 저장합니다. 해시용 `PASSWORD_PEPPER` 스크립트 속성은 최초 가입·비밀번호 설정 시 자동 생성되므로 삭제하거나 바꾸지 마세요. 기존 평문 또는 이전 반복 해시 계정은 올바른 비밀번호로 로그인하면 새 해시로 자동 전환됩니다. 이전 반복 해시 계정의 첫 로그인은 전환 때문에 느릴 수 있지만 이후 로그인은 빨라집니다. `회원` 탭에 기존 `password` 또는 `비밀번호` 열이 남아 있다면 `removeLegacyPasswordColumns`를 한 번 실행해 삭제할 수 있습니다. 이 함수는 모든 이름 있는 회원의 솔트와 지원되는 해시가 확인될 때만 열을 삭제하고, 조건을 충족하지 않으면 삭제를 거부합니다. 다른 형식의 해시이거나 로그인이 안 되는 계정은 계정별로 `RESET_MEMBER_USERNAME`과 `RESET_MEMBER_TEMP_PASSWORD` 스크립트 속성을 설정한 뒤 `resetMemberPasswordFromEditor`를 실행해 임시 비밀번호를 발급하세요. 실행이 끝나면 두 속성은 삭제됩니다.
 
-백엔드는 기존 탭인 `회원`, `게시글`, `좋아요`, `댓글`, `벌금`, `기기토큰`, `DM`, `탐활`, `이스터에그기록`을 사용합니다. `setupBackend`는 이전 실행에서 만들어진 `앱_게시글`, `앱_댓글`, `앱_벌금`, `앱_기기토큰`, `앱_이스터에그`의 데이터를 기존 탭으로 중복 없이 이관하며, 원본 탭과 기존 행은 자동 삭제하지 않습니다. DM 대화는 Supabase에 저장되고 참여자만 읽을 수 있습니다. `DM` 탭은 이전 기록의 원본으로만 남습니다. 대화마다 어디까지 읽었는지와 지금 접속 중인지를 서버에 기록해 대화 상대에게 보여 주며, 메시지 기록은 계정이 강제·자동 삭제될 때 함께 삭제됩니다. 이관은 ID, 기기 토큰, 사용자·이스터에그 조합을 기준으로 반복 실행해도 중복되지 않습니다.
+백엔드는 기존 탭인 `회원`, `게시글`, `좋아요`, `댓글`, `기기토큰`, `DM`, `탐활`, `이스터에그기록`을 사용합니다. `setupBackend`는 이전 실행에서 만들어진 `앱_게시글`, `앱_댓글`, `앱_기기토큰`, `앱_이스터에그`의 데이터를 기존 탭으로 중복 없이 이관하며, 원본 탭과 기존 행은 자동 삭제하지 않습니다. DM 대화는 Supabase에 저장되고 참여자만 읽을 수 있습니다. `DM` 탭은 이전 기록의 원본으로만 남습니다. 대화마다 어디까지 읽었는지와 지금 접속 중인지를 서버에 기록해 대화 상대에게 보여 주며, 메시지 기록은 계정이 강제·자동 삭제될 때 함께 삭제됩니다. 이관은 ID, 기기 토큰, 사용자·이스터에그 조합을 기준으로 반복 실행해도 중복되지 않습니다.
 
 `setupBackend`는 `회원`에 비밀번호 해시·최초 관리자·로그인 이력·비활성 기준일·알림 상태·학번·프로필 사진 URL용 열과 `DM` 탭에 메시지·첨부파일 열, `탐활` 탭을 추가합니다. 신규 가입은 `입학연도-학년-반-두 자리 번호` 형식(1~3학년, 1~4반)의 학번을 요구하며 중복 학번은 허용하지 않습니다. 마이페이지에서 학번을 등록·변경할 수 있고, 이때도 형식과 중복 여부를 확인합니다. 교사 계정에는 학번을 등록할 수 없습니다. 학년·반별 학생 명단은 로그인한 회원에게만 공개되고, 교사는 학급별 명단에 들어가지 않고 별도의 `선생님` 목록에 표시됩니다. 학교 페이지에서 관리자는 회원 권한·학번·작성 제한·비밀번호 초기화·강제 탈퇴를 관리할 수 있습니다. `teacher` 권한은 관리자만 부여할 수 있고, 탐활서는 교사만 발급·수정할 수 있고, 관리자는 삭제만 할 수 있으며, 일반 회원은 볼 수만 있습니다. 탐활서에는 날짜, 시간(오후 1·2면학, 저녁 1~3면학 중 여러 개), 대표 학생과 함께하는 학생, 담당교사(교사 권한 회원), 장소, 비고를 저장합니다. 저녁 3면학은 비고에 ‘3면학 전자기기 필요’가 있을 때만 전자기기를 허용합니다. `탐활` 탭에 필요한 열은 자동으로 추가되고 예전 기록은 그대로 표시됩니다. 관리자·매니저는 게시판에서 글을 삭제할 수 있습니다. 접속 중 여부는 대화 상대에게만 표시하고, 지난 접속 기록은 남기지 않습니다. DM 첨부 URL은 Cloudinary 공개 URL이므로 링크를 가진 사람은 로그인하지 않아도 파일에 접근할 수 있습니다. 프로필 사진은 마이페이지에서 Cloudinary에 업로드하며, 기본적으로 게시판과 같은 Cloudinary 설정을 사용합니다.
 
-이메일 인증은 `ai.jne.kr` 주소만 허용합니다. DM 파일 업로드는 메시지당 50MB 이하이며 Cloudinary 계정의 실제 업로드 제한도 적용됩니다. 메시지 행을 삭제해도 Cloudinary에 올라간 DM 파일은 자동 삭제되지 않으므로, 민감한 자료 공유는 피하고 Cloudinary에서 별도로 관리해야 합니다. 이스터에그 점수는 클라이언트가 제출하므로 순위는 변조 방지 보상에 사용하면 안 됩니다. 벌금·게시판 알림은 앱에 알림 종류만 있고 아직 보내지 않습니다.
+이메일 인증은 `ai.jne.kr` 주소만 허용합니다. DM 파일 업로드는 메시지당 50MB 이하이며 Cloudinary 계정의 실제 업로드 제한도 적용됩니다. 메시지 행을 삭제해도 Cloudinary에 올라간 DM 파일은 자동 삭제되지 않으므로, 민감한 자료 공유는 피하고 Cloudinary에서 별도로 관리해야 합니다. 이스터에그 점수는 클라이언트가 제출하므로 순위는 변조 방지 보상에 사용하면 안 됩니다. 게시판 알림은 앱에 알림 종류만 있고 아직 보내지 않습니다.

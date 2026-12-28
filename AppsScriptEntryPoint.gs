@@ -24,14 +24,6 @@ const APP_TABLES = {
     name: '좋아요',
     headers: ['postId', 'username', 'createdAt']
   },
-  fines: {
-    name: '벌금',
-    headers: ['ID', '학생', '사유', '금액', '상태', '부과자', '부과일시', '인증사진URL', '처리일시'],
-    columns: {
-      id: 'ID', student: '학생', reason: '사유', amount: '금액', status: '상태',
-      createdBy: '부과자', createdAt: '부과일시', proofUrl: '인증사진URL', updatedAt: '처리일시'
-    }
-  },
   devices: {
     name: '기기토큰',
     headers: ['username', 'token', 'platform', 'updatedAt']
@@ -109,11 +101,6 @@ function doPost_original(e) {
     resetPassword: actionResetPassword_,
     kickUser: actionKickUser_,
     saveProfileImage: actionSaveProfileImage_,
-    fineListMine: actionFineListMine_,
-    fineListAll: actionFineListAll_,
-    fineCreate: actionFineCreate_,
-    fineSubmitProof: actionFineSubmitProof_,
-    fineUpdateStatus: actionFineUpdateStatus_,
     registerDeviceToken: actionRegisterDeviceToken_,
     eggSubmitScore: actionEggSubmitScore_,
     eggMyProgress: actionEggMyProgress_,
@@ -149,13 +136,6 @@ function setupBackend() {
       members: migrateLegacyMemberFields_(),
       posts: migrateLegacyRows_('앱_게시글', 'posts', function (row) { return row; }, function (row) { return String(row.id || ''); }),
       comments: migrateLegacyRows_('앱_댓글', 'comments', function (row) { return row; }, function (row) { return String(row.id || ''); }),
-      fines: migrateLegacyRows_('앱_벌금', 'fines', function (row) {
-        return {
-          id: row.id, student: row.student, reason: row.reason, amount: row.amount,
-          status: row.status, createdBy: row.createdBy, createdAt: row.createdAt,
-          proofUrl: row.proofUrl, updatedAt: row.updatedAt || row.createdAt
-        };
-      }, function (row) { return String(row.id || ''); }),
       devices: migrateLegacyRows_('앱_기기토큰', 'devices', function (row) {
         return { username: row.username, token: row.token, platform: row.platform, updatedAt: row.updatedAt };
       }, function (row) { return String(row.token || ''); }),
@@ -163,7 +143,7 @@ function setupBackend() {
     };
   });
   return '초기화 및 기존 데이터 연결 완료: ' + ss.getName() +
-    ' (회원 값 ' + migrated.members + '개, 게시글 ' + migrated.posts + ', 댓글 ' + migrated.comments + ', 벌금 ' + migrated.fines +
+    ' (회원 값 ' + migrated.members + '개, 게시글 ' + migrated.posts + ', 댓글 ' + migrated.comments +
     ', 기기 토큰 ' + migrated.devices + ', 이스터에그 ' + migrated.eggs + '건 이관)';
 }
 
@@ -1202,8 +1182,7 @@ function commentsForPost_(postId) {
 function cloudinaryUrl_(value, folder, resourceType) {
   const url = String(value || '');
   const properties = PropertiesService.getScriptProperties();
-  const purpose = folder.indexOf('gwakuri-fine/') === 0 ? 'FINE'
-    : folder.indexOf('gwakuri-profile/') === 0 ? 'PROFILE'
+  const purpose = folder.indexOf('gwakuri-profile/') === 0 ? 'PROFILE'
     : folder.indexOf('gwakuri-dm/') === 0 ? 'DM' : 'BOARD';
   const cloud = String(properties.getProperty('CLOUDINARY_' + purpose + '_CLOUD_NAME') ||
     properties.getProperty('CLOUDINARY_CLOUD_NAME') || '');
@@ -1222,15 +1201,6 @@ function userUploadFolder_(purpose, username) {
     return ('0' + (byte < 0 ? byte + 256 : byte).toString(16)).slice(-2);
   }).join('');
   return 'gwakuri-' + purpose + '/' + digest.slice(0, 24);
-}
-
-function fineUploadFolder_(username, fineId) {
-  return userUploadFolder_('fine', username) + '/' + String(fineId);
-}
-
-function canUploadFineProof_(username, fineId) {
-  const fine = tableRows_('fines').find(function (row) { return String(row.id) === String(fineId); });
-  return !!fine && sameName_(fine.student, username) && String(fine.status) === '미납';
 }
 
 function actionListComments_(p) {
@@ -1364,86 +1334,6 @@ function actionKickUser_(p) {
   });
   flushDmDeletes_();
   return result;
-}
-
-function fineObject_(row) {
-  return {
-    id: String(row.id),
-    student: String(row.student || ''),
-    amount: Number(row.amount || 0),
-    reason: String(row.reason || ''),
-    createdBy: String(row.createdBy || ''),
-    createdAt: row.createdAt,
-    status: String(row.status || '미납'),
-    proofUrl: String(row.proofUrl || '')
-  };
-}
-
-function actionFineListMine_(p) {
-  const username = String(p.username || '');
-  const fines = tableRows_('fines').filter(function (row) { return sameName_(row.student, username); })
-    .sort(function (a, b) { return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(); });
-  return { success: true, fines: fines.map(fineObject_) };
-}
-
-function actionFineListAll_() {
-  const fines = tableRows_('fines').sort(function (a, b) {
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
-  return { success: true, fines: fines.map(fineObject_) };
-}
-
-function actionFineCreate_(p) {
-  const student = requiredText_(p.student, '학생 이름', 30);
-  const reason = requiredText_(p.reason, '사유', 500);
-  const amount = Number(p.amount);
-  if (!isFinite(amount) || amount <= 0 || amount > 1000000 ||
-    Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001) {
-    throw new Error('금액은 0보다 크고 소수점 둘째 자리까지 입력해주세요.');
-  }
-  if (!findMember_(student)) throw new Error('등록된 회원을 찾을 수 없어요.');
-  const fine = {
-    id: newId_(), student: student, amount: amount, reason: reason,
-    createdBy: requiredText_(p.actor, '부과자', 30), createdAt: nowIso_(),
-    status: '미납', proofUrl: '', updatedAt: nowIso_()
-  };
-  withWriteLock_(function () {
-    appendRecord_('fines', fine);
-  });
-  return { success: true, fine: fineObject_(fine) };
-}
-
-function actionFineSubmitProof_(p) {
-  const id = requiredText_(p.id, '벌금', 80);
-  const url = requiredText_(p.proofUrl, '인증사진', 1000);
-  if (!cloudinaryUrl_(url, fineUploadFolder_(p.actor, id), 'image')) {
-    throw new Error('본인 벌금 건에 연결된 인증사진 주소만 사용할 수 있어요.');
-  }
-  return withWriteLock_(function () {
-    const sheet = table_('fines');
-    const fine = tableRows_('fines').find(function (row) { return String(row.id) === id; });
-    if (!fine) throw new Error('벌금 내역을 찾을 수 없어요.');
-    if (!sameName_(fine.student, p.actor)) throw new Error('본인에게 부과된 벌금만 제출할 수 있어요.');
-    if (String(fine.status) !== '미납') throw new Error('미납 상태인 벌금만 인증사진을 제출할 수 있어요.');
-    setByHeader_(sheet, fine.__row, 'proofUrl', url);
-    setByHeader_(sheet, fine.__row, 'status', '확인대기');
-    setByHeader_(sheet, fine.__row, 'updatedAt', nowIso_());
-    return { success: true };
-  });
-}
-
-function actionFineUpdateStatus_(p) {
-  const id = requiredText_(p.id, '벌금', 80);
-  const status = String(p.status || '');
-  if (['미납', '완납'].indexOf(status) < 0) throw new Error('올바르지 않은 처리 상태예요.');
-  return withWriteLock_(function () {
-    const sheet = table_('fines');
-    const fine = tableRows_('fines').find(function (row) { return String(row.id) === id; });
-    if (!fine) throw new Error('벌금 내역을 찾을 수 없어요.');
-    setByHeader_(sheet, fine.__row, 'status', status);
-    setByHeader_(sheet, fine.__row, 'updatedAt', nowIso_());
-    return { success: true };
-  });
 }
 
 function actionRegisterDeviceToken_(p) {
