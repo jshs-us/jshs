@@ -47,6 +47,7 @@
   if (App) {
     let lastBackPress = 0;
     App.addListener('backButton', ({ canGoBack }) => {
+      if (window.BwEgg && window.BwEgg.back()) return;
       const path = location.pathname.split('/').pop() || 'index.html';
       const isHome = path === 'index.html' || path === '';
       if (!isHome && canGoBack) {

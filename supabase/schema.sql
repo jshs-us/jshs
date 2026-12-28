@@ -81,11 +81,18 @@ create table if not exists public.email_codes (
 
 create table if not exists public.egg_scores (
   user_id uuid not null references public.profiles (id) on delete cascade,
-  egg_id text not null check (egg_id in ('calendar', 'meal')),
+  egg_id text not null,
   best integer not null default 0,
   updated_at timestamptz not null default now(),
   primary key (user_id, egg_id)
 );
+
+alter table public.egg_scores drop constraint if exists egg_scores_egg_id_check;
+alter table public.egg_scores add constraint egg_scores_egg_id_check check (egg_id ~ '^[a-z]{2,20}$');
+alter table public.egg_scores add column if not exists week date;
+alter table public.egg_scores add column if not exists week_best integer not null default 0;
+-- 요일 맞추기는 예전에 맞힌 개수(최대 8)만 저장했습니다. 지금 점수(문제당 100점)에 맞춥니다.
+update public.egg_scores set best = best * 100 where egg_id = 'calendar' and best between 1 and 8;
 
 create unique index if not exists profiles_username_lower_uidx
   on public.profiles (lower(username));
@@ -1737,15 +1744,45 @@ $$;
 
 -- ── 이스터에그 ──
 
-create or replace function public.egg_submit(p_user uuid, p_egg text, p_score integer)
-returns integer
+-- 게임 목록과 별 기준(p_goals)은 member 함수의 EGGS에 있어서, 게임을 추가할 때 이 파일은 고치지 않아도 됩니다.
+drop function if exists public.egg_submit(uuid, text, integer);
+drop function if exists public.egg_leaderboard(integer);
+
+-- 이번 주 순위는 월요일 0시(한국 시각)에 새로 시작합니다.
+create or replace function public.egg_week()
+returns date
 language sql
+stable
+set search_path = ''
+as $$ select date_trunc('week', now() at time zone 'Asia/Seoul')::date $$;
+
+-- 점수를 저장합니다. 0점은 "찾았다"는 표시입니다.
+create or replace function public.egg_play(p_user uuid, p_egg text, p_score integer)
+returns jsonb
+language plpgsql
 security definer
 set search_path = ''
 as $$
-  insert into public.egg_scores as e (user_id, egg_id, best) values (p_user, p_egg, p_score)
-  on conflict (user_id, egg_id) do update set best = greatest(e.best, excluded.best), updated_at = now()
-  returning best
+declare
+  before_best integer;
+  saved public.egg_scores;
+begin
+  select e.best into before_best from public.egg_scores e where e.user_id = p_user and e.egg_id = p_egg for update;
+  insert into public.egg_scores as e (user_id, egg_id, best, week, week_best)
+  values (p_user, p_egg, p_score, public.egg_week(), p_score)
+  on conflict (user_id, egg_id) do update
+  set best = greatest(e.best, excluded.best),
+      week_best = case when e.week = excluded.week then greatest(e.week_best, excluded.week_best) else excluded.week_best end,
+      week = excluded.week,
+      updated_at = case when excluded.best > e.best then now() else e.updated_at end
+  returning * into saved;
+  return jsonb_build_object(
+    'best', saved.best,
+    'record', p_score > coalesce(before_best, 0),
+    'weekRank', (select count(*) + 1 from public.egg_scores e
+      where e.egg_id = p_egg and e.week = saved.week and e.week_best > saved.week_best)
+  );
+end;
 $$;
 
 create or replace function public.egg_progress(p_user uuid)
@@ -1756,18 +1793,34 @@ security definer
 set search_path = ''
 as $$ select coalesce(jsonb_object_agg(e.egg_id, e.best), '{}'::jsonb) from public.egg_scores e where e.user_id = p_user $$;
 
-create or replace function public.egg_leaderboard(p_limit integer)
+-- 순위. p_egg가 있으면 그 게임의 점수, 없으면 모든 게임에서 모은 별(점수가 p_goals의 기준을 넘을 때마다 하나)로 매깁니다.
+create or replace function public.egg_ranking(p_user uuid, p_egg text, p_week boolean, p_goals jsonb, p_limit integer)
 returns jsonb
 language sql
 stable
 security definer
 set search_path = ''
 as $$
-  select coalesce(jsonb_agg(jsonb_build_object('username', t.username, 'best', t.best) order by t.best desc, t.username), '[]'::jsonb)
-  from (
-    select p.username, sum(e.best) as best from public.egg_scores e join public.profiles p on p.id = e.user_id
-    group by p.username order by 2 desc, 1 limit p_limit
-  ) t
+  with plays as (
+    select e.user_id, e.egg_id, e.updated_at,
+      case when not p_week then e.best when e.week = public.egg_week() then e.week_best else 0 end as score
+    from public.egg_scores e
+    where p_goals ? e.egg_id and (p_egg is null or e.egg_id = p_egg)
+  ), totals as (
+    select t.user_id, max(t.updated_at) as at, sum(case when p_egg is not null then t.score else (
+      select count(*) from jsonb_array_elements_text(p_goals -> t.egg_id) g where t.score >= g::integer
+    ) end)::integer as best
+    from plays t group by t.user_id
+  ), ranked as (
+    select p.id, p.username, t.best, rank() over (order by t.best desc) as place, t.at
+    from totals t join public.profiles p on p.id = t.user_id and p.managed
+    where t.best > 0
+  )
+  select jsonb_build_object(
+    'list', (select coalesce(jsonb_agg(jsonb_build_object('username', r.username, 'best', r.best, 'rank', r.place) order by r.place, r.at), '[]'::jsonb)
+      from (select * from ranked order by place, at limit p_limit) r),
+    'me', (select jsonb_build_object('best', r.best, 'rank', r.place) from ranked r where r.id = p_user)
+  )
 $$;
 
 -- ── 시트에서 옮기기와 매일 백업 ──
@@ -1802,7 +1855,7 @@ begin
   from jsonb_to_recordset(p_rows) as i(username text, eggs jsonb)
   join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
   cross join lateral jsonb_each_text(coalesce(i.eggs, '{}'::jsonb)) x
-  where x.key in ('calendar', 'meal')
+  where x.key ~ '^[a-z]{2,20}$' and x.value ~ '^[0-9]{1,8}$'
   on conflict (user_id, egg_id) do update set best = greatest(e.best, excluded.best);
   return imported;
 end;
@@ -2699,9 +2752,9 @@ revoke all on function public.member_signup(uuid, jsonb, text, text, uuid) from 
 revoke all on function public.member_change_password(uuid, text, text, bigint) from public, anon, authenticated;
 revoke all on function public.member_update(uuid, text, text, uuid) from public, anon, authenticated;
 revoke all on function public.member_manage(uuid, text, text, text, text, bigint) from public, anon, authenticated;
-revoke all on function public.egg_submit(uuid, text, integer) from public, anon, authenticated;
+revoke all on function public.egg_play(uuid, text, integer) from public, anon, authenticated;
 revoke all on function public.egg_progress(uuid) from public, anon, authenticated;
-revoke all on function public.egg_leaderboard(integer) from public, anon, authenticated;
+revoke all on function public.egg_ranking(uuid, text, boolean, jsonb, integer) from public, anon, authenticated;
 revoke all on function public.member_import_details(jsonb) from public, anon, authenticated;
 revoke all on function public.member_export() from public, anon, authenticated;
 revoke all on function public.member_restore_credentials(jsonb) from public, anon, authenticated;
@@ -2718,9 +2771,9 @@ grant execute on function public.member_signup(uuid, jsonb, text, text, uuid) to
 grant execute on function public.member_change_password(uuid, text, text, bigint) to service_role;
 grant execute on function public.member_update(uuid, text, text, uuid) to service_role;
 grant execute on function public.member_manage(uuid, text, text, text, text, bigint) to service_role;
-grant execute on function public.egg_submit(uuid, text, integer) to service_role;
+grant execute on function public.egg_play(uuid, text, integer) to service_role;
 grant execute on function public.egg_progress(uuid) to service_role;
-grant execute on function public.egg_leaderboard(integer) to service_role;
+grant execute on function public.egg_ranking(uuid, text, boolean, jsonb, integer) to service_role;
 grant execute on function public.member_import_details(jsonb) to service_role;
 grant execute on function public.member_export() to service_role;
 grant execute on function public.member_restore_credentials(jsonb) to service_role;
@@ -2730,8 +2783,8 @@ grant execute on function public.member_noticed(jsonb) to service_role;
 -- API가 새 함수를 바로 인식하게 합니다.
 notify pgrst, 'reload schema';
 
--- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.1.0으로 나와야 합니다.
+-- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.2.0으로 나와야 합니다.
 select
   case when to_regnamespace('net') is not null then '준비됨' else '실패: Database > Extensions에서 pg_net을 켜고 다시 실행하세요' end as "DM 알림",
   case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림",
-  '2.1.0' as "버전";
+  '2.2.0' as "버전";

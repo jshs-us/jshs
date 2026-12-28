@@ -25,10 +25,19 @@ type Action = {
 
 const RAW_EXTENSIONS = ["hwp", "hwpx", "cell", "show", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "txt", "md",
   "zip", "7z", "rar", "json", "ipynb", "py", "c", "cpp", "java", "tex", "ggb", "stl"];
-const EGGS: Record<string, { name: string; max: number }> = {
-  calendar: { name: "학사일정", max: 8 },
-  meal: { name: "급식", max: 3600 },
+// 이스터에그. goals는 별 1·2·3개를 받는 점수, max는 저장할 수 있는 가장 높은 점수입니다.
+const EGGS: Record<string, { name: string; max: number; goals: [number, number, number] }> = {
+  home: { name: "전자 포획", max: 20000, goals: [150, 350, 700] },
+  homework: { name: "조별과제", max: 2000, goals: [300, 600, 850] },
+  timetable: { name: "학점 사수작전", max: 200000, goals: [500, 1200, 2200] },
+  calendar: { name: "요일 맞추기", max: 2160, goals: [700, 1200, 1700] },
+  meal: { name: "급식실 탈출 작전", max: 20000, goals: [120, 300, 600] },
+  board: { name: "오타 탐정", max: 20000, goals: [200, 450, 750] },
+  activities: { name: "원소 융합", max: 4000000, goals: [1500, 6000, 16000] },
+  school: { name: "면학실 눈치게임", max: 20000, goals: [250, 450, 700] },
 };
+const EGG_GOALS = Object.fromEntries(Object.entries(EGGS).map(([id, { goals }]) => [id, goals]));
+const starsOf = (id: string, score: number) => EGGS[id].goals.filter((goal) => score >= goal).length;
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
@@ -302,26 +311,37 @@ const actions: Record<string, Action> = {
   // ── 이스터에그 ──
 
   eggSubmitScore: {
-    limit: [30, 600],
+    limit: [60, 600],
     async run(input, me) {
-      const egg = Object.hasOwn(EGGS, text(input.eggId)) ? EGGS[text(input.eggId)] : null;
+      const id = text(input.eggId);
       const score = Number(input.score);
-      if (!egg || !Number.isFinite(score) || score < 0 || score > egg.max) throw new UserError("점수 정보가 올바르지 않아요.");
-      return { score: await rpc("egg_submit", { p_user: me.id, p_egg: text(input.eggId), p_score: Math.floor(score) }) };
+      if (!Object.hasOwn(EGGS, id) || !Number.isFinite(score) || score < 0) {
+        throw new UserError("점수 정보가 올바르지 않아요.");
+      }
+      const result = await rpc("egg_play", { p_user: me.id, p_egg: id, p_score: Math.min(Math.floor(score), EGGS[id].max) });
+      return { ...result, score: result.best, stars: starsOf(id, result.best) };
     },
   },
   eggMyProgress: {
     async run(_input, me) {
       const scores = await rpc("egg_progress", { p_user: me.id }) as Record<string, number>;
       return {
-        eggs: Object.entries(EGGS).map(([id, { name }]) => ({ id, name, found: id in scores, score: scores[id] || 0 })),
+        eggs: Object.entries(EGGS).map(([id, { name, goals }]) => ({
+          id, name, goals, found: id in scores, score: scores[id] || 0, stars: starsOf(id, scores[id] || 0),
+        })),
       };
     },
   },
+  /** eggId가 있으면 그 게임의 순위, 없으면 별 순위. week가 true면 이번 주 기록만 봅니다. */
   eggLeaderboard: {
-    run: async (input) => ({
-      list: await rpc("egg_leaderboard", { p_limit: Math.max(1, Math.min(20, Math.floor(Number(input.limit)) || 5)) }),
-    }),
+    async run(input, me) {
+      const id = text(input.eggId);
+      if (id && !Object.hasOwn(EGGS, id)) throw new UserError("없는 이스터에그예요.");
+      return await rpc("egg_ranking", {
+        p_user: me.id, p_egg: id || null, p_week: input.week === true, p_goals: EGG_GOALS,
+        p_limit: Math.max(1, Math.min(20, Math.floor(Number(input.limit)) || 5)),
+      });
+    },
   },
 };
 
