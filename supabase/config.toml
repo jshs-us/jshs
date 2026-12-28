@@ -8,3 +8,6 @@ verify_jwt = false
 
 [functions.push]
 verify_jwt = false
+
+[functions.dm-archive]
+verify_jwt = false

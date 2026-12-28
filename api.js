@@ -127,7 +127,7 @@
   }
 
   // ── 접속 상태 알리기 ───────────────────────────────────────────────
-  // 화면을 보고 있는 동안 30초마다 알립니다. 다른 앱이나 탭으로 가면 15초 뒤 나간 것으로 하고,
+  // 화면을 보고 있는 동안 30초마다, DM 화면(dm.js가 있는 화면)인지와 함께 알립니다. 서버는 DM 화면에만 실시간으로 보냅니다. 다른 앱이나 탭으로 가면 15초 뒤 나간 것으로 하고,
   // 창을 그냥 닫으면 서버가 75초 뒤에 나간 것으로 봅니다.
   const HERE_KEY = 'presenceClient';
   let awayTimer = null;
@@ -138,7 +138,9 @@
   } catch (error) { here = here || newId(); }
 
   function ping(isHere) {
-    return rpc('presence_ping', { p_client: here, p_here: isHere }).catch(() => {}); // 실패해도 다른 기능은 그대로 씁니다.
+    return ready()
+      .then(() => rpc('presence_ping', { p_client: here, p_here: isHere, p_dm: !!window.GwakuriDM }))
+      .catch(() => {}); // 실패해도 다른 기능은 그대로 씁니다.
   }
   setInterval(() => { if (!document.hidden) ping(true); }, 30000);
   document.addEventListener('visibilitychange', () => {
@@ -148,7 +150,7 @@
   });
   if (!document.hidden) ping(true);
 
-  window.GwakuriApi = { client, session, ready, rpc, newId, leave() { return ping(false); }, onRenew(handler) { renewHandlers.push(handler); } };
+  window.GwakuriApi = { client, session, ready, rpc, newId, ping, leave() { return ping(false); }, onRenew(handler) { renewHandlers.push(handler); } };
 
   ready().catch(() => {}); // 화면이 그려지는 동안 미리 연결해 둡니다.
 })();

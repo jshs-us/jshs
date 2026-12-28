@@ -65,6 +65,7 @@ const MAX_COMMENT_LENGTH = 2000;
 const MAX_DM_LENGTH = 2000;
 
 function doPost(e) {
+  if (e && e.parameter && e.parameter.bridge === 'archive') return handleDmArchive_(e); // DmArchive.gs
   if (typeof Security === 'undefined' || typeof Security.wrap !== 'function') {
     return jsonResponse_('Security.gs 보안 모듈을 불러오지 못했어요.');
   }

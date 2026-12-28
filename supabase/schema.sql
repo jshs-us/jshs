@@ -102,6 +102,8 @@ create table if not exists public.dm_messages (
 
 -- 어느 메시지에 답장한 것인지. 원래 메시지가 지워지면 답장은 남고 연결만 사라집니다.
 alter table public.dm_messages add column if not exists reply_to uuid references public.dm_messages (id) on delete set null;
+-- 원래 메시지가 구글 시트로 옮겨 간 뒤에도 답장에 보여 줄 인용문. (s: a/b, c: 내용, n: 파일 이름)
+alter table public.dm_messages add column if not exists reply_quote jsonb;
 create index if not exists dm_messages_reply_idx on public.dm_messages (reply_to) where reply_to is not null;
 
 -- 공감. 메시지 하나에 한 사람이 하나씩 남깁니다.
@@ -142,6 +144,32 @@ create table if not exists public.member_presence (
   client uuid not null,
   seen_at timestamptz not null default now(),
   primary key (user_id, client)
+);
+
+alter table public.member_presence add column if not exists dm boolean;
+
+-- 구글 시트로 옮긴 DM 묶음의 위치. 내용은 대화마다 다른 열쇠로 암호화되어 있어, 대화가 지워지면
+-- 열쇠도 함께 지워지고 시트에 남은 기록은 아무도 읽을 수 없게 됩니다.
+create table if not exists public.dm_archive_keys (
+  conversation_id uuid primary key references public.dm_conversations (id) on delete cascade,
+  key text not null
+);
+create table if not exists public.dm_archives (
+  id uuid primary key,
+  conversation_id uuid not null references public.dm_conversations (id) on delete cascade,
+  first_at timestamptz not null,
+  last_at timestamptz not null,
+  messages integer not null,
+  file text not null,
+  row_no integer not null
+);
+create index if not exists dm_archives_recent_idx on public.dm_archives (conversation_id, last_at desc);
+
+-- 회원마다 오늘 저장한 양. 누가 일부러 많은 글자를 계속 보내 저장 공간을 채우는 것을 막습니다.
+create table if not exists public.member_usage (
+  user_id uuid primary key references public.profiles (id) on delete cascade,
+  day date not null,
+  used integer not null default 0
 );
 
 -- 게시판. 글쓴이가 탈퇴해도 글은 남고, 같은 이름으로 새로 가입한 사람의 글이 되지 않습니다.
@@ -243,6 +271,9 @@ alter table public.login_attempts enable row level security;
 alter table public.member_presence enable row level security;
 alter table public.dm_reactions enable row level security;
 alter table public.push_devices enable row level security;
+alter table public.member_usage enable row level security;
+alter table public.dm_archive_keys enable row level security;
+alter table public.dm_archives enable row level security;
 alter table public.server_settings enable row level security;
 alter table public.posts enable row level security;
 alter table public.post_comments enable row level security;
@@ -250,7 +281,8 @@ alter table public.post_likes enable row level security;
 alter table public.activities enable row level security;
 -- 게시판과 탐활서도 표에 직접 접근할 수 없고, 권한을 검사하는 아래 함수로만 읽고 씁니다.
 revoke all on table public.member_credentials, public.login_attempts, public.server_settings, public.member_presence,
-  public.push_devices, public.dm_reactions,
+  public.push_devices, public.dm_reactions, public.member_usage,
+  public.dm_archive_keys, public.dm_archives,
   public.posts, public.post_comments, public.post_likes, public.activities
   from public, anon, authenticated;
 
@@ -317,6 +349,38 @@ create policy "DM inbox owner can receive"
     and (select public.dm_is_member())
   );
 
+-- 오늘(한국 날짜) 쓴 양에 p_bytes를 더합니다. 하루 1MB(한글 약 33만 자)를 넘으면 더하지 않고 false를 돌려줍니다.
+create or replace function public.usage_add(p_user uuid, p_bytes integer)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  today date := (now() at time zone 'Asia/Seoul')::date;
+begin
+  insert into public.member_usage as u (user_id, day, used) values (p_user, today, p_bytes)
+  on conflict (user_id) do update
+  set day = today, used = case when u.day = today then u.used else 0 end + p_bytes
+  where case when u.day = today then u.used else 0 end + p_bytes <= 1000000;
+  return found;
+end;
+$$;
+
+-- 글을 저장하기 전에 부릅니다. 글자 말고도 기록 하나마다 드는 공간(약 500바이트)을 함께 셉니다.
+create or replace function public.usage_check(p_user uuid, p_text text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if not public.usage_add(p_user, octet_length(coalesce(p_text, '')) + 500) then
+    raise exception '오늘 보낼 수 있는 양을 모두 썼어요. 내일 다시 이용해주세요.' using errcode = 'P0001';
+  end if;
+end;
+$$;
+
 -- ── 4. 새 메시지 처리: 대화 목록 갱신 + 실시간 방송 + 알림 ───────────
 
 create or replace function public.dm_reactions_json(p_message uuid)
@@ -359,6 +423,35 @@ exception when others then
 end;
 $$;
 
+-- 남겨 둔 인용문을 화면에 보내는 모양으로 바꿉니다.
+create or replace function public.dm_quote_json(p_quote jsonb, p_user_a uuid, p_user_b uuid)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$
+  select jsonb_build_object('id', p_quote ->> 'i', 'sender', p.username,
+    'content', coalesce(p_quote ->> 'c', ''), 'file_name', p_quote ->> 'n')
+  from public.profiles p
+  where p_quote is not null and p.id = case when p_quote ->> 's' = 'a' then p_user_a else p_user_b end
+$$;
+
+-- 답장이 인용한 메시지. 원본이 있으면 원본에서, 구글 시트로 옮겨 갔으면 남겨 둔 인용문에서 읽습니다.
+create or replace function public.dm_quote(m public.dm_messages, p_user_a uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
+    select jsonb_strip_nulls(jsonb_build_object(
+      'i', o.id, 's', case when o.sender_id = p_user_a then 'a' else 'b' end,
+      'c', nullif(left(o.content, 120), ''), 'n', o.file_name))
+    from public.dm_messages o where o.id = m.reply_to
+  ), m.reply_quote)
+$$;
+
 -- 화면에 보내는 메시지 모양 (서버 함수끼리만 씁니다)
 create or replace function public.dm_message_json(m public.dm_messages)
 returns jsonb
@@ -375,11 +468,11 @@ as $$
     'file_url', m.file_url,
     'file_name', m.file_name,
     'created_at', m.created_at,
-    'reply', (
+    'reply', coalesce((
       select jsonb_build_object('id', o.id, 'sender', p.username, 'content', left(o.content, 120), 'file_name', o.file_name)
       from public.dm_messages o join public.profiles p on p.id = o.sender_id
       where o.id = m.reply_to
-    ),
+    ), public.dm_quote_json(m.reply_quote, c.user_a, c.user_b)),
     'reactions', public.dm_reactions_json(m.id)
   )
   from public.dm_conversations c
@@ -397,6 +490,8 @@ as $$
 declare
   conversation public.dm_conversations;
   payload jsonb;
+  recipient uuid;
+  recipient_read timestamptz;
 begin
   update public.dm_conversations c
   set last_message_at = new.created_at,
@@ -413,14 +508,27 @@ begin
   select * into conversation from public.dm_conversations c where c.id = new.conversation_id;
   payload := public.dm_message_json(new);
 
-  -- 방송에 실패해도 메시지 저장은 유지합니다. 화면은 재연결할 때 빠진 메시지를 다시 읽습니다.
-  begin
-    perform realtime.send(payload, 'message', 'dm:' || conversation.user_a::text, true);
-    perform realtime.send(payload, 'message', 'dm:' || conversation.user_b::text, true);
-  exception when others then
-    raise warning 'DM broadcast failed: %', sqlerrm;
-  end;
-  perform public.push_hook(jsonb_build_object('type', 'dm', 'id', new.id));
+  if conversation.user_a = new.sender_id then
+    recipient := conversation.user_b;
+    recipient_read := conversation.read_at_b;
+  else
+    recipient := conversation.user_a;
+    recipient_read := conversation.read_at_a;
+  end if;
+  perform public.dm_broadcast(recipient, 1, 'message', payload);
+  perform public.dm_broadcast(new.sender_id, 2, 'message', payload);
+
+  -- 알림 함수도 월 50만 번 한도가 있습니다. 알림을 켠 기기가 없거나, 10초 안에 보낸 앞 메시지를
+  -- 아직 안 읽었으면(이미 알렸으면) 부르지 않습니다.
+  if exists (select 1 from public.push_devices d where d.user_id = recipient)
+    and not exists (
+      select 1 from public.dm_messages m
+      where m.conversation_id = new.conversation_id and m.sender_id = new.sender_id and m.id <> new.id
+        and m.created_at > new.created_at - interval '10 seconds'
+        and m.created_at > coalesce(recipient_read, '-infinity')
+    ) then
+    perform public.push_hook(jsonb_build_object('type', 'dm', 'id', new.id));
+  end if;
 
   return new;
 end;
@@ -507,6 +615,8 @@ begin
       raise exception '메시지를 너무 빨리 보내고 있어요. 잠시 후 다시 시도해주세요.' using errcode = 'P0001';
     end if;
 
+    perform public.usage_check(me.id, concat(body, link, label));
+
     insert into public.dm_conversations (user_a, user_b)
     values (least(me.id, peer.id), greatest(me.id, peer.id))
     on conflict (user_a, user_b) do nothing;
@@ -549,6 +659,7 @@ begin
   if target.sender_id = me.id then
     raise exception '상대가 보낸 메시지에만 공감할 수 있어요.' using errcode = 'P0001';
   end if;
+  perform public.usage_check(me.id, p_emoji);
   if p_emoji is null then
     delete from public.dm_reactions x where x.message_id = target.id and x.user_id = me.id;
   elsif p_emoji in ('❤️', '👍', '😂', '😮', '😢', '🙏') then
@@ -560,13 +671,9 @@ begin
 
   select p.username into peer_name from public.profiles p where p.id = target.sender_id;
   result := public.dm_reactions_json(target.id);
-  begin
-    perform realtime.send(jsonb_build_object('id', target.id, 'by', me.username, 'to', peer_name, 'reactions', result),
-      'reaction', 'dm:' || t.id::text, true)
-    from (values (me.id), (target.sender_id)) as t(id);
-  exception when others then
-    raise warning 'DM reaction broadcast failed: %', sqlerrm;
-  end;
+  perform public.dm_broadcast(t.id, t.screens, 'reaction',
+    jsonb_build_object('id', target.id, 'by', me.username, 'to', peer_name, 'reactions', result))
+  from (values (me.id, 2), (target.sender_id, 1)) as t(id, screens);
   return result;
 end;
 $$;
@@ -643,11 +750,11 @@ begin
       'file_url', m.file_url,
       'file_name', m.file_name,
       'created_at', m.created_at,
-      'reply', (
+      'reply', coalesce((
         select jsonb_build_object('id', o.id, 'sender', p.username, 'content', left(o.content, 120), 'file_name', o.file_name)
         from public.dm_messages o join public.profiles p on p.id = o.sender_id
         where o.id = m.reply_to
-      ),
+      ), public.dm_quote_json(m.reply_quote, least(auth.uid(), peer_id), greatest(auth.uid(), peer_id))),
       'reactions', coalesce((
         select jsonb_agg(jsonb_build_object('user', p.username, 'emoji', x.emoji) order by x.created_at)
         from public.dm_reactions x join public.profiles p on p.id = x.user_id
@@ -668,7 +775,8 @@ begin
     'peer', peer_name,
     'messages', rows,
     'has_more', jsonb_array_length(rows) = page_size,
-    'peer_read_at', peer_read
+    'peer_read_at', peer_read,
+    'archived', public.dm_has_archive(conversation)
   );
 end;
 $$;
@@ -700,6 +808,11 @@ begin
   -- 화면이 보낸 시각을 그대로 믿지 않고, 실제로 받은 메시지의 시각까지만 기록합니다.
   select max(m.created_at) into read_to from public.dm_messages m
   where m.conversation_id = conversation.id and m.sender_id = peer.id and m.created_at <= p_at;
+  -- 안 읽은 채로 구글 시트로 옮겨 간 메시지도, 대화를 열면 읽은 것으로 합니다.
+  if read_to is null then
+    select max(a.last_at) into read_to from public.dm_archives a
+    where a.conversation_id = conversation.id and a.last_at <= p_at;
+  end if;
   already := case when conversation.user_a = me.id then conversation.read_at_a else conversation.read_at_b end;
   if read_to is null or read_to <= already then
     return;
@@ -711,12 +824,8 @@ begin
   where c.id = conversation.id;
 
   payload := jsonb_build_object('reader', me.username, 'peer', peer.username, 'at', read_to);
-  begin
-    perform realtime.send(payload, 'read', 'dm:' || peer.id::text, true);
-    perform realtime.send(payload, 'read', 'dm:' || me.id::text, true);
-  exception when others then
-    raise warning 'DM read broadcast failed: %', sqlerrm;
-  end;
+  perform public.dm_broadcast(peer.id, 1, 'read', payload);
+  perform public.dm_broadcast(me.id, 2, 'read', payload);
 end;
 $$;
 
@@ -733,8 +842,39 @@ as $$
   )
 $$;
 
--- 이 화면을 보고 있는지(p_here) 알립니다. 접속 상태가 바뀌면, 접속 중인 대화 상대에게만 바로 알려 줍니다.
-create or replace function public.presence_ping(p_client uuid, p_here boolean)
+-- 이 사람이 지금 DM 화면을 몇 개 보고 있는지. (dm이 null이면 예전 앱이라 알 수 없어 보고 있는 것으로 셉니다)
+create or replace function public.dm_watching(p_user uuid)
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select count(*)::integer from public.member_presence s
+  where s.user_id = p_user and s.seen_at > now() - interval '75 seconds' and s.dm is distinct from false
+$$;
+
+-- 실시간 전송은 무료 한도(월 200만 건)가 있고 보낼 때마다 DB에 기록이 남으므로, 받을 화면이 있을 때만 보냅니다.
+-- p_screens: 이만큼 DM 화면이 열려 있어야 보냅니다. (본인에게는 다른 기기가 있을 때만 = 2)
+create or replace function public.dm_broadcast(p_user uuid, p_screens integer, p_event text, p_payload jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if public.dm_watching(p_user) >= p_screens then
+    perform realtime.send(p_payload, p_event, 'dm:' || p_user::text, true);
+  end if;
+exception when others then
+  -- 방송에 실패해도 저장은 유지합니다. 화면은 주기적으로 빠진 내용을 다시 읽습니다.
+  raise warning 'DM broadcast failed: %', sqlerrm;
+end;
+$$;
+
+-- 이 화면을 보고 있는지(p_here), DM 화면인지(p_dm) 알립니다.
+drop function if exists public.presence_ping(uuid, boolean);
+create or replace function public.presence_ping(p_client uuid, p_here boolean, p_dm boolean default null)
 returns void
 language plpgsql
 security definer
@@ -742,38 +882,21 @@ set search_path = ''
 as $$
 declare
   me public.profiles := public.require_member();
-  was_online boolean;
-  is_online boolean;
-  partner uuid;
 begin
   perform pg_advisory_xact_lock(hashtextextended('presence:' || me.id::text, 0));
-  was_online := public.member_online(me.id);
-
   delete from public.member_presence s
   where s.user_id = me.id and (s.seen_at < now() - interval '5 minutes' or (s.client = p_client and not p_here));
-  if p_here then
-    insert into public.member_presence (user_id, client, seen_at) values (me.id, p_client, now())
-    on conflict (user_id, client) do update set seen_at = excluded.seen_at;
-  end if;
-
-  is_online := public.member_online(me.id);
-  if is_online = was_online then
+  if not p_here then
     return;
   end if;
-  begin
-    for partner in
-      select case when c.user_a = me.id then c.user_b else c.user_a end
-      from public.dm_conversations c
-      where (c.user_a = me.id or c.user_b = me.id) and c.last_message_at is not null
-    loop
-      if public.member_online(partner) then
-        perform realtime.send(jsonb_build_object('user', me.username, 'online', is_online),
-          'presence', 'dm:' || partner::text, true);
-      end if;
-    end loop;
-  exception when others then
-    raise warning 'Presence broadcast failed: %', sqlerrm;
-  end;
+  insert into public.member_presence (user_id, client, seen_at, dm) values (me.id, p_client, now(), p_dm)
+  on conflict (user_id, client) do update set seen_at = excluded.seen_at, dm = excluded.dm;
+  -- 한 사람이 동시에 켜 둘 수 있는 화면은 20개까지만 셉니다.
+  delete from public.member_presence s
+  where s.user_id = me.id and s.client not in (
+    select k.client from public.member_presence k where k.user_id = me.id
+    order by k.seen_at desc, k.client = p_client desc limit 20
+  );
 end;
 $$;
 
@@ -803,6 +926,194 @@ end;
 $$;
 
 -- ── 6. dm-bridge(서버)만 호출하는 함수 ──────────────────────────────
+
+-- 접속 중인 사람과 내 마지막 메시지 시각을 한 번에 확인합니다. 화면은 이것으로 놓친 메시지가 있는지 압니다.
+create or replace function public.dm_poll(p_peer text default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  return jsonb_build_object(
+    'online', public.dm_online(p_peer),
+    'last', (select max(c.last_message_at) from public.dm_conversations c
+             where c.user_a = auth.uid() or c.user_b = auth.uid())
+  );
+end;
+$$;
+
+-- ── DM 기록 보관 ──
+-- 오래된 메시지는 Edge Function dm-archive가 압축·암호화해 구글 시트로 옮기고 여기에서는 지웁니다.
+
+-- 화면에는 최근 7일을 남깁니다. 저장 공간이 300MB를 넘으면 3일로 줄여 자리를 만듭니다.
+create or replace function public.dm_keep_days()
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case when pg_database_size(current_database()) > 300 * 1024 * 1024 then 3 else 7 end
+$$;
+
+create or replace function public.dm_has_archive(p_conversation uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1 from public.dm_archives a join public.dm_conversations c on c.id = a.conversation_id
+    where a.conversation_id = p_conversation and (c.user_a = auth.uid() or c.user_b = auth.uid())
+  )
+$$;
+
+-- 옮길 대화. 남길 기간보다 3일 넘게 지난 메시지가 생기면, 남길 기간이 지난 것을 한꺼번에 묶습니다.
+create or replace function public.dm_archive_next(p_limit integer default 20)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  keep interval := make_interval(days => public.dm_keep_days());
+  chosen uuid[];
+begin
+  select array_agg(x.id) into chosen from (
+    select c.id from public.dm_conversations c
+    cross join lateral (
+      select m.created_at from public.dm_messages m
+      where m.conversation_id = c.id order by m.created_at limit 1
+    ) first
+    where first.created_at < now() - keep - interval '3 days'
+    order by first.created_at limit greatest(1, least(p_limit, 50))
+  ) x;
+  if chosen is null then
+    return '[]'::jsonb;
+  end if;
+
+  insert into public.dm_archive_keys (conversation_id, key)
+  select id, replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') from unnest(chosen) id
+  on conflict (conversation_id) do nothing;
+
+  -- 이름이 바뀌어도 맞도록, 보낸 사람은 이름 대신 a/b로 적습니다.
+  return (
+    select jsonb_agg(jsonb_build_object('conversation', c.id, 'key', k.key, 'messages', (
+      select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+        'i', m.id, 's', case when m.sender_id = c.user_a then 'a' else 'b' end, 't', m.created_at,
+        'c', nullif(m.content, ''), 'u', m.file_url, 'n', m.file_name,
+        'r', public.dm_quote(m, c.user_a),
+        'e', (select jsonb_object_agg(case when x.user_id = c.user_a then 'a' else 'b' end, x.emoji)
+              from public.dm_reactions x where x.message_id = m.id)
+      )) order by m.created_at, m.id)
+      from (
+        select * from public.dm_messages o
+        where o.conversation_id = c.id and o.created_at < now() - keep
+        order by o.created_at, o.id limit 1000
+      ) m
+    )))
+    from public.dm_conversations c join public.dm_archive_keys k on k.conversation_id = c.id
+    where c.id = any (chosen)
+  );
+end;
+$$;
+
+-- 시트에 저장된 것을 확인한 뒤 부릅니다. 위치를 적고 메시지를 지웁니다. 하나라도 안 맞으면 모두 취소됩니다.
+create or replace function public.dm_archive_done(
+  p_id uuid, p_conversation uuid, p_file text, p_row integer, p_messages uuid[]
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  a_id uuid;
+  removed integer;
+begin
+  select c.user_a into a_id from public.dm_conversations c where c.id = p_conversation for update;
+  insert into public.dm_archives (id, conversation_id, first_at, last_at, messages, file, row_no)
+  select p_id, p_conversation, min(m.created_at), max(m.created_at), count(*), p_file, p_row
+  from public.dm_messages m where m.conversation_id = p_conversation and m.id = any (p_messages);
+
+  -- 남는 메시지가 옮겨 간 메시지에 단 답장이면, 인용한 내용을 따로 남겨 둡니다.
+  update public.dm_messages r set reply_quote = public.dm_quote(r, a_id)
+  where r.reply_to = any (p_messages) and not r.id = any (p_messages);
+
+  delete from public.dm_messages m where m.conversation_id = p_conversation and m.id = any (p_messages);
+  get diagnostics removed = row_count;
+  if removed <> cardinality(p_messages) then
+    raise exception '옮기는 동안 메시지가 바뀌었습니다.';
+  end if;
+end;
+$$;
+
+-- p_user와 p_peer의 대화에서 p_before보다 오래된 기록 묶음. 로그인 확인은 Edge Function이 합니다.
+create or replace function public.dm_archive_find(p_user uuid, p_peer text, p_before timestamptz)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  me public.profiles;
+  peer public.profiles;
+  conversation public.dm_conversations;
+begin
+  select * into me from public.profiles p where p.id = p_user and p.managed;
+  select * into peer from public.profiles p
+  where lower(p.username) = lower(btrim(coalesce(p_peer, ''))) and p.managed and p.id <> p_user;
+  select * into conversation from public.dm_conversations c
+  where c.user_a = least(me.id, peer.id) and c.user_b = greatest(me.id, peer.id);
+  if conversation.id is null then
+    return null;
+  end if;
+  return jsonb_build_object(
+    'conversation', conversation.id,
+    'key', (select k.key from public.dm_archive_keys k where k.conversation_id = conversation.id),
+    'a', case when conversation.user_a = me.id then me.username else peer.username end,
+    'b', case when conversation.user_a = me.id then peer.username else me.username end,
+    'me', case when conversation.user_a = me.id then 'a' else 'b' end,
+    'items', coalesce((
+      select jsonb_agg(jsonb_build_object('id', x.id, 'file', x.file, 'row', x.row_no) order by x.last_at desc)
+      from (
+        select * from public.dm_archives z
+        where z.conversation_id = conversation.id and z.last_at <= coalesce(p_before, 'infinity')
+          and z.first_at < coalesce(p_before, 'infinity')
+        order by z.last_at desc limit 3
+      ) x
+    ), '[]'::jsonb),
+    'more', (select count(*) > 3 from public.dm_archives z
+             where z.conversation_id = conversation.id and z.last_at <= coalesce(p_before, 'infinity')
+          and z.first_at < coalesce(p_before, 'infinity'))
+  );
+end;
+$$;
+
+-- 매시간: 이미 전달된 실시간 전송 기록을 지웁니다. 그냥 두면 3일 치가 쌓여 DM보다 자리를 많이 차지합니다.
+create or replace function public.storage_cleanup()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  begin
+    delete from realtime.messages where inserted_at < now() - interval '1 hour';
+  exception when others then
+    raise warning 'Realtime cleanup failed: %', sqlerrm;
+  end;
+  begin
+    delete from cron.job_run_details where end_time < now() - interval '3 days';
+  exception when others then
+    raise warning 'Cron log cleanup failed: %', sqlerrm;
+  end;
+end;
+$$;
 
 create or replace function public.dm_find_member(p_username text)
 returns uuid
@@ -911,6 +1222,10 @@ begin
   join public.dm_conversations c
     on c.user_a = least(i.sender_id, i.recipient_id)
    and c.user_b = greatest(i.sender_id, i.recipient_id)
+  -- 이미 구글 시트로 옮긴 기간의 메시지를 다시 넣지 않습니다.
+  where not exists (
+    select 1 from public.dm_archives a where a.conversation_id = c.id and i.created_at <= a.last_at
+  )
   order by i.created_at
   on conflict (id) do nothing;
   get diagnostics inserted = row_count;
@@ -1197,6 +1512,7 @@ begin
       raise exception '본인이 쓴 글만 수정할 수 있어요.' using errcode = 'P0001';
     end if;
     if post.title <> heading or post.content <> body then
+      perform public.usage_check(me.id, heading || body);
       update public.posts p set title = heading, content = body, updated_at = now()
       where p.id = p_id returning * into post;
     end if;
@@ -1209,6 +1525,7 @@ begin
   end if;
   perform public.checked_upload(link, label, me.board_cloud,
     replace(me.upload_folder, 'gwakuri-dm/', 'gwakuri-board/'));
+  perform public.usage_check(me.id, concat(heading, body, link, label));
   insert into public.posts (id, author_id, author, title, content, file_url, file_name)
   values (p_id, me.id, me.username, heading, body, link, label)
   returning * into post;
@@ -1277,6 +1594,7 @@ begin
       where c.author_id = me.id and c.created_at > now() - interval '5 minutes') >= 20 then
     raise exception '댓글을 너무 자주 남기고 있어요. 잠시 후 다시 시도해주세요.' using errcode = 'P0001';
   end if;
+  perform public.usage_check(me.id, body);
   insert into public.post_comments (id, post_id, author_id, author, content)
   values (p_id, p_post, me.id, me.username, body)
   returning * into saved;
@@ -1436,6 +1754,7 @@ begin
   if existing.deleted then
     raise exception '이미 삭제된 탐활서예요.' using errcode = 'P0001';
   end if;
+  perform public.usage_check(me.id, p_data::text);
   insert into public.activities as a
     (id, held_on, periods, representative, students, teacher, location, notes, created_by)
   values (p_id, day, chosen, lead, names, teacher_name, place, remarks, me.username)
@@ -1703,6 +2022,30 @@ insert into public.server_settings (key, value) values
   ('push_hook_secret', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''))
 on conflict (key) do nothing;
 
+-- 기록 보관 함수를 부릅니다. 주소와 비밀값은 알림 함수와 같은 것을 씁니다.
+create or replace function public.archive_hook()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  base_url text;
+  hook_secret text;
+begin
+  select regexp_replace(s.value, '/push$', '/dm-archive') into base_url from public.server_settings s where s.key = 'push_url';
+  select s.value into hook_secret from public.server_settings s where s.key = 'push_hook_secret';
+  perform net.http_post(
+    url := base_url,
+    body := '{"type":"run"}'::jsonb,
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-push-secret', hook_secret),
+    timeout_milliseconds := 10000
+  );
+exception when others then
+  raise warning 'Archive request failed: %', sqlerrm;
+end;
+$$;
+
 -- pg_net: DB에서 알림 함수를 부릅니다. / pg_cron: 매일 정해진 시각에 실행합니다.
 do $$
 begin
@@ -1722,6 +2065,8 @@ $$;
 -- 평일 아침 7시(한국 시각 월~금 = UTC 일~목 22시). 공휴일은 push 함수가 거릅니다. 급식표를 못 읽은 날을 위해 7시 10분에 한 번 더 확인합니다.
 do $$
 begin
+  perform cron.schedule('gwakuri-dm-archive', '41 * * * *', 'select public.archive_hook()');
+  perform cron.schedule('gwakuri-cleanup', '23 * * * *', 'select public.storage_cleanup()');
   perform cron.schedule('gwakuri-meal-push', '0,10 22 * * 0-4', 'select public.push_hook(''{"type":"meal"}''::jsonb)');
 exception when others then
   raise warning 'pg_cron schedule: %', sqlerrm;
@@ -1748,8 +2093,22 @@ revoke all on function public.dm_threads() from public, anon;
 revoke all on function public.dm_history(text, timestamptz, uuid, integer) from public, anon;
 revoke all on function public.dm_read(text, timestamptz) from public, anon;
 revoke all on function public.dm_online(text) from public, anon;
-revoke all on function public.presence_ping(uuid, boolean) from public, anon;
+revoke all on function public.presence_ping(uuid, boolean, boolean) from public, anon;
+revoke all on function public.dm_poll(text) from public, anon;
+revoke all on function public.dm_has_archive(uuid) from public, anon;
+revoke all on function public.dm_quote_json(jsonb, uuid, uuid) from public, anon;
+revoke all on function public.dm_watching(uuid) from public, anon, authenticated;
+revoke all on function public.dm_broadcast(uuid, integer, text, jsonb) from public, anon, authenticated;
+revoke all on function public.dm_quote(public.dm_messages, uuid) from public, anon, authenticated;
+revoke all on function public.dm_keep_days() from public, anon, authenticated;
+revoke all on function public.dm_archive_next(integer) from public, anon, authenticated;
+revoke all on function public.dm_archive_done(uuid, uuid, text, integer, uuid[]) from public, anon, authenticated;
+revoke all on function public.dm_archive_find(uuid, text, timestamptz) from public, anon, authenticated;
+revoke all on function public.archive_hook() from public, anon, authenticated;
+revoke all on function public.storage_cleanup() from public, anon, authenticated;
 revoke all on function public.member_online(uuid) from public, anon, authenticated;
+revoke all on function public.usage_add(uuid, integer) from public, anon, authenticated;
+revoke all on function public.usage_check(uuid, text) from public, anon, authenticated;
 revoke all on function public.dm_find_member(text) from public, anon, authenticated;
 revoke all on function public.member_set_credential(text, text) from public, anon, authenticated;
 revoke all on function public.member_login(text, text, text, text) from public, anon, authenticated;
@@ -1790,7 +2149,13 @@ grant execute on function public.dm_threads() to authenticated;
 grant execute on function public.dm_history(text, timestamptz, uuid, integer) to authenticated;
 grant execute on function public.dm_read(text, timestamptz) to authenticated;
 grant execute on function public.dm_online(text) to authenticated;
-grant execute on function public.presence_ping(uuid, boolean) to authenticated;
+grant execute on function public.presence_ping(uuid, boolean, boolean) to authenticated;
+grant execute on function public.dm_poll(text) to authenticated;
+grant execute on function public.dm_has_archive(uuid) to authenticated;
+grant execute on function public.dm_quote_json(jsonb, uuid, uuid) to authenticated;
+grant execute on function public.dm_archive_next(integer) to service_role;
+grant execute on function public.dm_archive_done(uuid, uuid, text, integer, uuid[]) to service_role;
+grant execute on function public.dm_archive_find(uuid, text, timestamptz) to service_role;
 grant execute on function public.dm_find_member(text) to service_role;
 grant execute on function public.member_save(uuid, jsonb) to service_role;
 grant execute on function public.member_import_credentials(jsonb) to service_role;

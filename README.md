@@ -3,7 +3,7 @@
 웹사이트: <https://jshs-us.github.io/jshs/>
 
 ## 버전
-`jshs-us v1.9.9 [관리자 학번 변경]`
+`jshs-us v2.0.0 beta [DM 기록 보관]`
 
 ## 주요 기능
 - 과제 및 최근 과제 미리보기
@@ -51,7 +51,8 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
 | 데이터 | 원본 | 화면이 읽고 쓰는 곳 |
 | --- | --- | --- |
 | 회원, 비밀번호, 이메일 | Google Sheets | 로그인·명단은 Supabase 사본, 변경은 Apps Script |
-| DM, 게시판, 탐활서 | Supabase | Supabase (`api.js`) |
+| DM(최근 7~10일), 게시판, 탐활서 | Supabase | Supabase (`api.js`) |
+| 그보다 오래된 DM | Google Sheets(암호화) | `dm-archive` 함수 |
 | 알림 받을 기기 | Supabase | Supabase (`notify.js`), 발송은 `push` 함수 |
 | 벌금, 이스터에그 | Google Sheets | Apps Script |
 
@@ -67,10 +68,18 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
    - `supabase functions deploy dm-bridge --no-verify-jwt`
    - `supabase functions deploy member-login --no-verify-jwt`
    - `supabase functions deploy push --no-verify-jwt`
+   - `supabase functions deploy dm-archive --no-verify-jwt`
 5. Apps Script 배포 관리에서 기존 배포를 **새 버전**으로 수정합니다. 새 배포를 만들면 주소가 바뀌므로 주의하세요.
 6. Apps Script에서 `migrateToSupabase`를 실행한 뒤 사이트를 푸시합니다. 이 함수는 여러 번 실행해도 중복되지 않고, 사이트에서 고치거나 지운 내용을 되돌리지 않습니다.
 
 `DM_BRIDGE_SECRET`은 저장소나 프론트엔드에 넣지 마세요. 이 값을 바꾸면 회원들이 한 번씩 기존 로그인을 거쳐야 하고, 다시 `migrateToSupabase`를 실행해야 합니다. `config.js`의 `SUPABASE_PUBLISHABLE_KEY`는 공개용 키라 노출되어도 됩니다. 사이트 주소가 바뀌면 `member-login/index.ts`의 `allowedOrigins`도 바꿔야 합니다. `vendor/supabase.js`는 supabase-js 배포본(MIT)입니다.
+
+### DM 기록 보관과 무료 한도
+
+- **보관:** `pg_cron`이 매시 41분에 `dm-archive` 함수를 부릅니다. 10일이 지난 메시지가 있는 대화에서 7일이 지난 메시지를 묶어 압축·암호화하고, Apps Script(`DmArchive.gs`)가 구글 드라이브의 `과학구리 DM 기록 연-월` 시트에 적습니다. 시트에서 다시 읽은 내용이 같을 때만 DB에서 지웁니다. DB가 300MB를 넘으면 3일만 남깁니다.
+- **암호화:** 열쇠는 대화마다 다르고 DB(`dm_archive_keys`)에만 있습니다. 시트만으로는 내용을 읽을 수 없고, 회원이 탈퇴해 대화가 지워지면 열쇠도 지워집니다. 기록 시트를 고치거나 지우지 마세요.
+- **실시간 전송:** 받는 사람이 DM 화면을 보고 있을 때만 보냅니다. 무료 한도는 한 달 200만 건, 동시 연결 200개입니다. 한도를 넘거나 연결이 안 되면 화면이 5초마다 새 메시지를 확인합니다.
+- **정리:** 매시 23분에 이미 전달된 실시간 전송 기록(`realtime.messages`)을 지웁니다.
 
 ### 알림
 

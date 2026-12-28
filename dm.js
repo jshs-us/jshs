@@ -8,13 +8,13 @@
   const { client, session, ready, rpc } = api;
 
   const POLL_MS = 5000;               // 실시간 연결이 막힌 네트워크에서 새 메시지를 확인하는 간격
-  const SUSPEND_AFTER_MS = 5 * 60000; // 화면을 오래 안 보면 연결을 닫아 동시 접속 수를 아낍니다.
+  const SUSPEND_AFTER_MS = 60000;     // 화면을 안 보면 연결을 닫습니다. 동시에 연결할 수 있는 수가 200개뿐입니다.
   const STALE_AFTER_MS = 20000;       // 이보다 오래 숨어 있었으면 돌아왔을 때 새로 연결합니다.
 
   // ── 이벤트 ─────────────────────────────────────────────────────────
-  // message: 새 메시지 / reaction: 공감이 바뀜 / read: 누가 어디까지 읽었는지 / presence: 대화 상대의 접속 여부가 바뀜
+  // message: 새 메시지 / reaction: 공감이 바뀜 / read: 누가 어디까지 읽었는지
   // resync: 놓친 메시지가 있을 수 있으니 다시 읽기 / status: 실시간 연결 여부
-  const handlers = { message: [], reaction: [], read: [], presence: [], resync: [], status: [] };
+  const handlers = { message: [], reaction: [], read: [], resync: [], status: [] };
   function emit(type, value) {
     handlers[type].forEach(handler => {
       try { handler(value); } catch (error) { console.error('[DM]', error); }
@@ -110,16 +110,13 @@
           const byMe = same(row.reader, session.username);
           emit('read', { peer: byMe ? row.peer : row.reader, byMe, at: row.at });
         })
-        .on('broadcast', { event: 'presence' }, event => {
-          const row = event.payload;
-          if (row && row.user) emit('presence', { peer: row.user, online: !!row.online });
-        })
         .subscribe(status => {
           if (id !== listenId) return;
           if (status === 'SUBSCRIBED') {
             retries = 0;
             setLive(true);
-            emit('resync'); // 연결되기 직전에 도착한 메시지를 놓치지 않습니다.
+            // 서버가 이 화면으로 보내기 시작한 뒤에 다시 읽어, 그 사이 도착한 메시지를 놓치지 않습니다.
+            api.ping(true).then(() => { if (id === listenId) emit('resync'); });
           } else {
             listenId++;
             retryLater();
@@ -145,7 +142,7 @@
       suspendTimer = setTimeout(suspend, SUSPEND_AFTER_MS);
       return;
     }
-    emit('resync');
+    api.ping(true).then(() => emit('resync'));
     if (!live || Date.now() - hiddenAt > STALE_AFTER_MS) { retries = 0; listen(); }
   });
   window.addEventListener('online', () => { retries = 0; emit('resync'); listen(); });
@@ -168,8 +165,24 @@
         { p_peer: peer }, before ? { p_before_at: before.createdAt, p_before_id: before.id } : {}
       )));
       return {
-        peer: result.peer, hasMore: result.has_more, peerReadAt: result.peer_read_at || '',
+        peer: result.peer, hasMore: result.has_more, archived: !!result.archived, peerReadAt: result.peer_read_at || '',
         messages: result.messages.map(row => toMessage(row, row.from_me))
+      };
+    },
+
+    /** 구글 시트로 옮긴 예전 기록을 읽습니다. before(메시지)보다 오래된 것부터 거슬러 올라갑니다. */
+    async archive(peer, before) {
+      await ready();
+      const { data, error } = await client.functions.invoke('dm-archive', {
+        body: { peer: peer, before: before ? before.createdAt : null }
+      });
+      if (error) {
+        const detail = error.context && error.context.json ? await error.context.json().catch(() => null) : null;
+        throw new Error(detail && detail.message || '예전 기록을 불러오지 못했어요. 잠시 후 다시 눌러주세요.');
+      }
+      return {
+        hasMore: data.hasMore,
+        messages: data.messages.map(row => Object.assign(toMessage(row, row.from_me), { archived: true }))
       };
     },
 
@@ -179,8 +192,8 @@
     /** at 시각까지 온 메시지를 읽었다고 상대에게 알립니다. */
     read(peer, at) { return rpc('dm_read', { p_peer: peer, p_at: at }); },
 
-    /** 지금 접속 중인 사람들의 이름. 대화한 적이 있는 사람과 peer만 나옵니다. */
-    online(peer) { return rpc('dm_online', { p_peer: peer || null }); },
+    /** online: 지금 접속 중인 사람들(대화한 적이 있는 사람과 peer) / last: 내 마지막 메시지의 시각 */
+    poll(peer) { return rpc('dm_poll', { p_peer: peer || null }); },
 
     /** id는 화면이 만든 UUID입니다. 같은 id로 다시 보내도 메시지는 하나만 저장됩니다. */
     async send(peer, message) {
