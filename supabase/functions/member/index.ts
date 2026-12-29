@@ -332,13 +332,14 @@ const actions: Record<string, Action> = {
       };
     },
   },
-  /** eggId가 있으면 그 게임의 순위, 없으면 별 순위. week가 true면 이번 주 기록만 봅니다. */
+  /** eggId가 있으면 그 게임의 순위, total이 true면 총점 순위, 둘 다 없으면 별 순위. week가 true면 이번 주 기록만 봅니다. */
   eggLeaderboard: {
     async run(input, me) {
       const id = text(input.eggId);
       if (id && !Object.hasOwn(EGGS, id)) throw new UserError("없는 이스터에그예요.");
       return await rpc("egg_ranking", {
         p_user: me.id, p_egg: id || null, p_week: input.week === true, p_goals: EGG_GOALS,
+        p_total: input.total === true,
         p_limit: Math.max(1, Math.min(20, Math.floor(Number(input.limit)) || 5)),
       });
     },

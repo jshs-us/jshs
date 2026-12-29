@@ -1793,8 +1793,10 @@ security definer
 set search_path = ''
 as $$ select coalesce(jsonb_object_agg(e.egg_id, e.best), '{}'::jsonb) from public.egg_scores e where e.user_id = p_user $$;
 
--- 순위. p_egg가 있으면 그 게임의 점수, 없으면 모든 게임에서 모은 별(점수가 p_goals의 기준을 넘을 때마다 하나)로 매깁니다.
-create or replace function public.egg_ranking(p_user uuid, p_egg text, p_week boolean, p_goals jsonb, p_limit integer)
+-- 순위. p_egg가 있으면 그 게임의 점수, p_total이면 총점(게임마다 가장 높은 점수의 합), 둘 다 아니면 모든 게임에서 모은
+-- 별(점수가 p_goals의 기준을 넘을 때마다 하나)로 매깁니다. stars는 등급을 보여 주려고 함께 보내는, 지금까지 모은 별입니다.
+drop function if exists public.egg_ranking(uuid, text, boolean, jsonb, integer);
+create or replace function public.egg_ranking(p_user uuid, p_egg text, p_week boolean, p_goals jsonb, p_limit integer, p_total boolean default false)
 returns jsonb
 language sql
 stable
@@ -1807,19 +1809,24 @@ as $$
     from public.egg_scores e
     where p_goals ? e.egg_id and (p_egg is null or e.egg_id = p_egg)
   ), totals as (
-    select t.user_id, max(t.updated_at) as at, sum(case when p_egg is not null then t.score else (
+    select t.user_id, max(t.updated_at) as at, sum(case when p_egg is not null or p_total then t.score else (
       select count(*) from jsonb_array_elements_text(p_goals -> t.egg_id) g where t.score >= g::integer
     ) end)::integer as best
     from plays t group by t.user_id
+  ), grades as (
+    select e.user_id, count(*) as stars
+    from public.egg_scores e cross join lateral jsonb_array_elements_text(p_goals -> e.egg_id) g
+    where e.best >= g::integer group by e.user_id
   ), ranked as (
-    select p.id, p.username, t.best, rank() over (order by t.best desc) as place, t.at
+    select p.id, p.username, t.best, rank() over (order by t.best desc) as place, t.at, coalesce(s.stars, 0) as stars
     from totals t join public.profiles p on p.id = t.user_id and p.managed
+    left join grades s on s.user_id = t.user_id
     where t.best > 0
   )
   select jsonb_build_object(
-    'list', (select coalesce(jsonb_agg(jsonb_build_object('username', r.username, 'best', r.best, 'rank', r.place) order by r.place, r.at), '[]'::jsonb)
+    'list', (select coalesce(jsonb_agg(jsonb_build_object('username', r.username, 'best', r.best, 'rank', r.place, 'stars', r.stars) order by r.place, r.at), '[]'::jsonb)
       from (select * from ranked order by place, at limit p_limit) r),
-    'me', (select jsonb_build_object('best', r.best, 'rank', r.place) from ranked r where r.id = p_user)
+    'me', (select jsonb_build_object('best', r.best, 'rank', r.place, 'stars', r.stars) from ranked r where r.id = p_user)
   )
 $$;
 
@@ -2754,7 +2761,7 @@ revoke all on function public.member_update(uuid, text, text, uuid) from public,
 revoke all on function public.member_manage(uuid, text, text, text, text, bigint) from public, anon, authenticated;
 revoke all on function public.egg_play(uuid, text, integer) from public, anon, authenticated;
 revoke all on function public.egg_progress(uuid) from public, anon, authenticated;
-revoke all on function public.egg_ranking(uuid, text, boolean, jsonb, integer) from public, anon, authenticated;
+revoke all on function public.egg_ranking(uuid, text, boolean, jsonb, integer, boolean) from public, anon, authenticated;
 revoke all on function public.member_import_details(jsonb) from public, anon, authenticated;
 revoke all on function public.member_export() from public, anon, authenticated;
 revoke all on function public.member_restore_credentials(jsonb) from public, anon, authenticated;
@@ -2773,7 +2780,7 @@ grant execute on function public.member_update(uuid, text, text, uuid) to servic
 grant execute on function public.member_manage(uuid, text, text, text, text, bigint) to service_role;
 grant execute on function public.egg_play(uuid, text, integer) to service_role;
 grant execute on function public.egg_progress(uuid) to service_role;
-grant execute on function public.egg_ranking(uuid, text, boolean, jsonb, integer) to service_role;
+grant execute on function public.egg_ranking(uuid, text, boolean, jsonb, integer, boolean) to service_role;
 grant execute on function public.member_import_details(jsonb) to service_role;
 grant execute on function public.member_export() to service_role;
 grant execute on function public.member_restore_credentials(jsonb) to service_role;
@@ -2783,8 +2790,8 @@ grant execute on function public.member_noticed(jsonb) to service_role;
 -- API가 새 함수를 바로 인식하게 합니다.
 notify pgrst, 'reload schema';
 
--- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.2.0으로 나와야 합니다.
+-- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.3.0으로 나와야 합니다.
 select
   case when to_regnamespace('net') is not null then '준비됨' else '실패: Database > Extensions에서 pg_net을 켜고 다시 실행하세요' end as "DM 알림",
   case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림",
-  '2.2.0' as "버전";
+  '2.3.0' as "버전";
