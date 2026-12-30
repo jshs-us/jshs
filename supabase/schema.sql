@@ -91,8 +91,15 @@ alter table public.egg_scores drop constraint if exists egg_scores_egg_id_check;
 alter table public.egg_scores add constraint egg_scores_egg_id_check check (egg_id ~ '^[a-z]{2,20}$');
 alter table public.egg_scores add column if not exists week date;
 alter table public.egg_scores add column if not exists week_best integer not null default 0;
+-- 총점: 끝낸 판의 점수를 모두 더한 값. 이 칸이 생기기 전의 판은 남아 있지 않아서 최고 점수에서 시작합니다.
+alter table public.egg_scores add column if not exists total bigint;
+alter table public.egg_scores add column if not exists week_total bigint;
+alter table public.egg_scores add column if not exists last_key text; -- 마지막으로 받은 판. 같은 판이 다시 와도 한 번만 더합니다.
 -- 요일 맞추기는 예전에 맞힌 개수(최대 8)만 저장했습니다. 지금 점수(문제당 100점)에 맞춥니다.
 update public.egg_scores set best = best * 100 where egg_id = 'calendar' and best between 1 and 8;
+update public.egg_scores set total = best, week_total = week_best where total is null;
+alter table public.egg_scores alter column total set default 0, alter column total set not null,
+  alter column week_total set default 0, alter column week_total set not null;
 
 create unique index if not exists profiles_username_lower_uidx
   on public.profiles (lower(username));
@@ -1756,8 +1763,9 @@ stable
 set search_path = ''
 as $$ select date_trunc('week', now() at time zone 'Asia/Seoul')::date $$;
 
--- 점수를 저장합니다. 0점은 "찾았다"는 표시입니다.
-create or replace function public.egg_play(p_user uuid, p_egg text, p_score integer)
+-- 점수를 저장합니다. 0점은 "찾았다"는 표시입니다. p_key는 판마다 다른 값으로, 연결이 끊겨 같은 판을 다시 보냈는지 구분합니다.
+drop function if exists public.egg_play(uuid, text, integer);
+create or replace function public.egg_play(p_user uuid, p_egg text, p_score integer, p_key text default null)
 returns jsonb
 language plpgsql
 security definer
@@ -1768,16 +1776,21 @@ declare
   saved public.egg_scores;
 begin
   select e.best into before_best from public.egg_scores e where e.user_id = p_user and e.egg_id = p_egg for update;
-  insert into public.egg_scores as e (user_id, egg_id, best, week, week_best)
-  values (p_user, p_egg, p_score, public.egg_week(), p_score)
+  insert into public.egg_scores as e (user_id, egg_id, best, week, week_best, total, week_total, last_key)
+  values (p_user, p_egg, p_score, public.egg_week(), p_score, p_score, p_score, p_key)
   on conflict (user_id, egg_id) do update
   set best = greatest(e.best, excluded.best),
+      total = e.total + case when e.last_key = excluded.last_key then 0 else excluded.total end,
+      week_total = case when e.week is distinct from excluded.week then excluded.week_total
+        when e.last_key = excluded.last_key then e.week_total else e.week_total + excluded.week_total end,
+      last_key = coalesce(excluded.last_key, e.last_key),
       week_best = case when e.week = excluded.week then greatest(e.week_best, excluded.week_best) else excluded.week_best end,
       week = excluded.week,
       updated_at = case when excluded.best > e.best then now() else e.updated_at end
   returning * into saved;
   return jsonb_build_object(
     'best', saved.best,
+    'total', saved.total,
     'record', p_score > coalesce(before_best, 0),
     'weekRank', (select count(*) + 1 from public.egg_scores e
       where e.egg_id = p_egg and e.week = saved.week and e.week_best > saved.week_best)
@@ -1785,15 +1798,19 @@ begin
 end;
 $$;
 
+-- 게임마다 최고 점수(이름)와 총점(이름.total)
 create or replace function public.egg_progress(p_user uuid)
 returns jsonb
 language sql
 stable
 security definer
 set search_path = ''
-as $$ select coalesce(jsonb_object_agg(e.egg_id, e.best), '{}'::jsonb) from public.egg_scores e where e.user_id = p_user $$;
+as $$
+  select coalesce(jsonb_object_agg(e.egg_id, e.best) || jsonb_object_agg(e.egg_id || '.total', e.total), '{}'::jsonb)
+  from public.egg_scores e where e.user_id = p_user
+$$;
 
--- 순위. p_egg가 있으면 그 게임의 점수, p_total이면 총점(게임마다 가장 높은 점수의 합), 둘 다 아니면 모든 게임에서 모은
+-- 순위. p_egg가 있으면 그 게임의 최고 점수(p_total이면 총점), 없으면 모든 게임에서 모은
 -- 별(점수가 p_goals의 기준을 넘을 때마다 하나)로 매깁니다. stars는 등급을 보여 주려고 함께 보내는, 지금까지 모은 별입니다.
 drop function if exists public.egg_ranking(uuid, text, boolean, jsonb, integer);
 create or replace function public.egg_ranking(p_user uuid, p_egg text, p_week boolean, p_goals jsonb, p_limit integer, p_total boolean default false)
@@ -1805,13 +1822,15 @@ set search_path = ''
 as $$
   with plays as (
     select e.user_id, e.egg_id, e.updated_at,
-      case when not p_week then e.best when e.week = public.egg_week() then e.week_best else 0 end as score
+      case when p_week and e.week is distinct from public.egg_week() then 0
+        when p_total and p_egg is not null then case when p_week then e.week_total else e.total end
+        when p_week then e.week_best else e.best end as score
     from public.egg_scores e
     where p_goals ? e.egg_id and (p_egg is null or e.egg_id = p_egg)
   ), totals as (
-    select t.user_id, max(t.updated_at) as at, sum(case when p_egg is not null or p_total then t.score else (
+    select t.user_id, max(t.updated_at) as at, sum(case when p_egg is not null then t.score else (
       select count(*) from jsonb_array_elements_text(p_goals -> t.egg_id) g where t.score >= g::integer
-    ) end)::integer as best
+    ) end)::bigint as best
     from plays t group by t.user_id
   ), grades as (
     select e.user_id, count(*) as stars
@@ -1857,13 +1876,14 @@ begin
       tokens_after = greatest(d.tokens_after, excluded.tokens_after);
   get diagnostics imported = row_count;
 
-  insert into public.egg_scores as e (user_id, egg_id, best)
-  select p.id, x.key, x.value::integer
+  insert into public.egg_scores as e (user_id, egg_id, best, total)
+  select p.id, split_part(x.key, '.', 1), coalesce(max(x.value::bigint) filter (where x.key !~ '[.]'), 0)::integer, max(x.value::bigint)
   from jsonb_to_recordset(p_rows) as i(username text, eggs jsonb)
   join public.profiles p on lower(p.username) = lower(btrim(i.username)) and p.managed
   cross join lateral jsonb_each_text(coalesce(i.eggs, '{}'::jsonb)) x
-  where x.key ~ '^[a-z]{2,20}$' and x.value ~ '^[0-9]{1,8}$'
-  on conflict (user_id, egg_id) do update set best = greatest(e.best, excluded.best);
+  where x.key ~ '^[a-z]{2,20}$' and x.value ~ '^[0-9]{1,8}$' or x.key ~ '^[a-z]{2,20}[.]total$' and x.value ~ '^[0-9]{1,15}$'
+  group by p.id, split_part(x.key, '.', 1)
+  on conflict (user_id, egg_id) do update set best = greatest(e.best, excluded.best), total = greatest(e.total, excluded.total);
   return imported;
 end;
 $$;
@@ -1880,7 +1900,8 @@ as $$
     'username', p.username, 'studentId', coalesce(p.student_id, ''), 'role', p.role, 'muted', p.muted,
     'founder', p.founder, 'image', coalesce(p.profile_image_url, ''), 'email', coalesce(d.email, ''),
     'joinedAt', d.joined_at, 'lastLoginAt', d.last_login_at,
-    'eggs', (select coalesce(jsonb_object_agg(e.egg_id, e.best), '{}'::jsonb) from public.egg_scores e where e.user_id = p.id),
+    'eggs', (select coalesce(jsonb_object_agg(e.egg_id, e.best) || coalesce(jsonb_object_agg(e.egg_id || '.total', e.total) filter (where e.total > e.best), '{}'::jsonb), '{}'::jsonb)
+      from public.egg_scores e where e.user_id = p.id),
     'hash', c.password_hash, 'salt', c.legacy_salt
   ) order by p.role, p.student_id, p.username), '[]'::jsonb)
   from public.profiles p
@@ -2759,7 +2780,7 @@ revoke all on function public.member_signup(uuid, jsonb, text, text, uuid) from 
 revoke all on function public.member_change_password(uuid, text, text, bigint) from public, anon, authenticated;
 revoke all on function public.member_update(uuid, text, text, uuid) from public, anon, authenticated;
 revoke all on function public.member_manage(uuid, text, text, text, text, bigint) from public, anon, authenticated;
-revoke all on function public.egg_play(uuid, text, integer) from public, anon, authenticated;
+revoke all on function public.egg_play(uuid, text, integer, text) from public, anon, authenticated;
 revoke all on function public.egg_progress(uuid) from public, anon, authenticated;
 revoke all on function public.egg_ranking(uuid, text, boolean, jsonb, integer, boolean) from public, anon, authenticated;
 revoke all on function public.member_import_details(jsonb) from public, anon, authenticated;
@@ -2778,7 +2799,7 @@ grant execute on function public.member_signup(uuid, jsonb, text, text, uuid) to
 grant execute on function public.member_change_password(uuid, text, text, bigint) to service_role;
 grant execute on function public.member_update(uuid, text, text, uuid) to service_role;
 grant execute on function public.member_manage(uuid, text, text, text, text, bigint) to service_role;
-grant execute on function public.egg_play(uuid, text, integer) to service_role;
+grant execute on function public.egg_play(uuid, text, integer, text) to service_role;
 grant execute on function public.egg_progress(uuid) to service_role;
 grant execute on function public.egg_ranking(uuid, text, boolean, jsonb, integer, boolean) to service_role;
 grant execute on function public.member_import_details(jsonb) to service_role;
@@ -2790,8 +2811,8 @@ grant execute on function public.member_noticed(jsonb) to service_role;
 -- API가 새 함수를 바로 인식하게 합니다.
 notify pgrst, 'reload schema';
 
--- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.3.0으로 나와야 합니다.
+-- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.4.0으로 나와야 합니다.
 select
   case when to_regnamespace('net') is not null then '준비됨' else '실패: Database > Extensions에서 pg_net을 켜고 다시 실행하세요' end as "DM 알림",
   case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림",
-  '2.3.0' as "버전";
+  '2.4.0' as "버전";

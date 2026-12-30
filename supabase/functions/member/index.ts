@@ -33,8 +33,8 @@ const EGGS: Record<string, { name: string; max: number; goals: [number, number, 
   calendar: { name: "요일 맞추기", max: 2160, goals: [700, 1200, 1700] },
   meal: { name: "급식실 탈출 작전", max: 20000, goals: [120, 300, 600] },
   board: { name: "오타 탐정", max: 20000, goals: [200, 450, 750] },
-  activities: { name: "원소 융합", max: 4000000, goals: [1500, 6000, 16000] },
-  school: { name: "면학실 눈치게임", max: 20000, goals: [250, 450, 700] },
+  activities: { name: "원소 융합", max: 20000000, goals: [1000, 3500, 8000] },
+  school: { name: "맨 앞자리 눈치게임", max: 20000, goals: [300, 650, 1000] },
 };
 const EGG_GOALS = Object.fromEntries(Object.entries(EGGS).map(([id, { goals }]) => [id, goals]));
 const starsOf = (id: string, score: number) => EGGS[id].goals.filter((goal) => score >= goal).length;
@@ -311,14 +311,15 @@ const actions: Record<string, Action> = {
   // ── 이스터에그 ──
 
   eggSubmitScore: {
-    limit: [60, 600],
+    limit: [120, 600],
     async run(input, me) {
       const id = text(input.eggId);
       const score = Number(input.score);
       if (!Object.hasOwn(EGGS, id) || !Number.isFinite(score) || score < 0) {
         throw new UserError("점수 정보가 올바르지 않아요.");
       }
-      const result = await rpc("egg_play", { p_user: me.id, p_egg: id, p_score: Math.min(Math.floor(score), EGGS[id].max) });
+      const result = await rpc("egg_play", { p_user: me.id, p_egg: id, p_score: Math.min(Math.floor(score), EGGS[id].max),
+        p_key: text(input.key).slice(0, 40) || null });
       return { ...result, score: result.best, stars: starsOf(id, result.best) };
     },
   },
@@ -327,12 +328,13 @@ const actions: Record<string, Action> = {
       const scores = await rpc("egg_progress", { p_user: me.id }) as Record<string, number>;
       return {
         eggs: Object.entries(EGGS).map(([id, { name, goals }]) => ({
-          id, name, goals, found: id in scores, score: scores[id] || 0, stars: starsOf(id, scores[id] || 0),
+          id, name, goals, found: id in scores, score: scores[id] || 0,
+          total: scores[`${id}.total`] || 0, stars: starsOf(id, scores[id] || 0),
         })),
       };
     },
   },
-  /** eggId가 있으면 그 게임의 순위, total이 true면 총점 순위, 둘 다 없으면 별 순위. week가 true면 이번 주 기록만 봅니다. */
+  /** eggId가 있으면 그 게임의 최고 점수 순위(total이 true면 총점 순위), 없으면 별 순위. week가 true면 이번 주 기록만 봅니다. */
   eggLeaderboard: {
     async run(input, me) {
       const id = text(input.eggId);
