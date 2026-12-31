@@ -115,7 +115,7 @@
 }
 
 
-/* ── 앱 다운로드 버튼 (웹 전용) ── */
+/* ── 앱 다운로드 버튼 (웹) / 업데이트 안내 (앱) ── */
 .bw-dl-wrap{margin-top:22px;display:flex;flex-direction:column;align-items:center;gap:6px;}
 .bw-dl-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:8px;
@@ -125,6 +125,10 @@
 }
 .bw-dl-btn:hover{background:var(--yellow);border-color:var(--yellow);color:var(--navy2);}
 .bw-dl-hint{font-size:12px;color:rgba(255,255,255,.45);}
+.bw-dl-new{font-size:16px;font-weight:800;color:var(--yellow);word-break:keep-all;}
+.bw-dl-wrap.new{gap:10px;}
+.bw-dl-wrap.new .bw-dl-btn{background:var(--yellow);border-color:var(--yellow);color:var(--navy2);}
+.bw-dl-wrap.new .bw-dl-hint{font-size:13px;color:rgba(255,255,255,.75);}
 
 @media(max-width:680px){
   .bw-home-sections{grid-template-columns:1fr;padding:20px 14px 0;}
@@ -414,7 +418,41 @@ fetch(CAL_URL)
   });
 </script>
 <script>
-(function(){var C=window.Capacitor;if(C&&C.isNativePlatform&&C.isNativePlatform()){var w=document.getElementById('bw-dl-wrap');if(w)w.style.display='none';}})();
+// ── 앱 업데이트 안내 ──────────────────────────────────────────
+// 드라이브에 올린 앱이 설치된 앱보다 새 버전일 때만 내려받는 링크를 보여 줍니다. 설치된 버전은 빌드할 때 앱에 넣은 version.json에 있습니다.
+(function(){
+  if (!window.GwakuriRuntime.isNativeApp) return;
+  const wrap = document.getElementById('bw-dl-wrap');
+  wrap.style.display = 'none';
+  if (!window.GwakuriAuth.getSession() || window.Capacitor.getPlatform() !== 'android') return;
+  const KEY = 'gwakuriLatestApp', CHECK_MS = 10 * 60000;
+
+  function isNewer(a, b) {
+    const [left, right] = [a, b].map(version => version.split('.').map(Number));
+    const at = left.findIndex((part, i) => part !== right[i]);
+    return at >= 0 && left[at] > right[at];
+  }
+  function show(installed, latest) {
+    const update = !!latest && isNewer(latest, installed);
+    wrap.style.display = update ? '' : 'none';
+    if (!update) return;
+    wrap.classList.add('new');
+    wrap.innerHTML = `<span class="bw-dl-new">최신 버전의 앱을 사용할 수 있습니다</span>
+      <a class="bw-dl-btn" href="${wrap.querySelector('a').href}" target="_blank" rel="noopener">📲 최신 버전 받기</a>
+      <span class="bw-dl-hint">설치된 버전 ${installed} · 최신 버전 ${latest}</span>`;
+  }
+
+  fetch('version.json').then(r => r.json()).then(async ({ version }) => {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* 다시 받습니다. */ }
+    show(version, saved.version);
+    if (Date.now() - (saved.at || 0) < CHECK_MS) return;
+    const result = await window.GwakuriAuth.call('appVersion', {});
+    if (!result || !result.success) return;
+    localStorage.setItem(KEY, JSON.stringify({ version: result.version, at: Date.now() }));
+    show(version, result.version);
+  }).catch(() => {}); // 확인하지 못하면 안내하지 않습니다.
+})();
 </script>
 </body>
 </html>

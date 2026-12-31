@@ -3,7 +3,7 @@
 웹사이트: <https://jshs-us.github.io/jshs/>
 
 ## 버전
-`jshs-us v2.5.0 [이스터에그 레벨, 아이템, 칭호]`
+`jshs-us v2.6.0 [앱 업데이트 안내]`
 
 ## 주요 기능
 - 과제 및 최근 과제 미리보기
@@ -104,6 +104,14 @@ GitHub Pages는 GitHub Actions가 `dist` 폴더의 최소화된 파일만 배포
 - **앱(FCM):** Firebase 콘솔 > 프로젝트 설정 > 서비스 계정에서 새 비공개 키를 만들고, 받은 JSON 파일 내용 전체를 Supabase Edge Functions > Secrets에 `FIREBASE_SERVICE_ACCOUNT`로 넣습니다. 이 파일은 저장소에 올리지 마세요.
 - **브라우저(Web Push):** 필요한 열쇠는 `push` 함수가 처음 실행될 때 만들어 `DM_BRIDGE_SECRET`으로 암호화해 DB에 둡니다. 여럿이 쓰는 컴퓨터를 생각해 메시지 내용은 넣지 않으며, 2주 동안 다시 로그인하지 않은 브라우저에는 보내지 않습니다. `DM_BRIDGE_SECRET`을 바꿨다면 `server_settings`에서 `vapid_keys` 행을 지우고 함수를 다시 배포하세요.
 - **확인:** 알림이 오지 않으면 Supabase의 `push` 함수 Logs나 `push_devices` 표의 `last_result`에서 실패 이유를 볼 수 있습니다.
+
+### 앱 업데이트 안내
+
+구글 드라이브의 앱 폴더에 올린 APK가 설치된 앱보다 새 버전이면 앱 홈 화면에 내려받는 링크가 나옵니다. 앱을 빌드할 때 넣은 버전을 `member` 함수가 APK 안에서 읽으므로 파일 이름은 `app-release.apk` 그대로 올리면 됩니다. 드라이브는 10분에 한 번만 확인합니다.
+
+- **준비:** 알림에 쓰는 `FIREBASE_SERVICE_ACCOUNT`로 드라이브를 읽습니다. 그 Google Cloud 프로젝트에서 Google Drive API를 한 번 사용 설정합니다. 폴더는 "링크가 있는 모든 사용자"에게 공개되어 있어야 합니다.
+- **확인:** SQL Editor에서 `select value from server_settings where key = 'app_release';`를 실행하면 읽은 버전(`version`)이나 읽지 못한 이유(`error`)가 나옵니다.
+- **폴더를 바꿀 때:** `supabase/functions/member/release.ts`의 `FOLDER`와 `index.html`의 링크(웹·앱)를 함께 바꿉니다.
 
 ## 이용 규칙
 

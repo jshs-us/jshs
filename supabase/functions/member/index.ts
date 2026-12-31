@@ -1,4 +1,4 @@
-// 과학구리 회원 (로그인, 가입, 이메일 인증, 내 정보, 회원 관리, 파일 업로드 서명, 이스터에그)
+// 과학구리 회원 (로그인, 가입, 이메일 인증, 내 정보, 회원 관리, 파일 업로드 서명, 앱 버전, 이스터에그)
 //
 // 웹·앱이 {action, authToken, ...}을 보내면 {success, ...}로 답합니다. 업데이트하지 않은 예전 앱의 요청은
 // Apps Script가 그대로 넘겨줍니다. 권한과 중복 검사는 DB 함수(supabase/schema.sql의 7번)가 합니다.
@@ -9,6 +9,7 @@ import { codeHash, decryptSetting, loginToken, passwordSecret, readLoginToken } 
 import { admin, clientAddress, corsHeaders, isAllowedOrigin, login, secret, sessionTicket, TOKEN_TTL_SEC } from "../_shared/login.ts";
 import { callScript } from "../_shared/script.ts";
 import { bridge } from "./bridge.ts";
+import { latestApp } from "./release.ts";
 import { type Cloudinary, createAccount, memberFields, removeAccount, rpc, uploadFolder, UserError } from "./common.ts";
 
 type Input = Record<string, unknown>;
@@ -334,6 +335,9 @@ const actions: Record<string, Action> = {
     },
   },
   kickUser: { run: async (input, me) => (await removeAccount(await manage(me, "kick", input)), {}) },
+
+  /** 드라이브에 올린 앱의 버전 */
+  appVersion: { run: async () => ({ version: await latestApp() }) },
 
   // ── 이스터에그 ──
 
