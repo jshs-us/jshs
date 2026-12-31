@@ -2,11 +2,10 @@
 //
 // 폴더 목록과 파일은 Google Drive API로 읽습니다. 앱을 빌드할 때 APK 안에 넣은 version.json으로 버전을 알 수 있어서,
 // 파일 이름이 늘 app-release.apk여도 됩니다. 결과는 server_settings의 app_release에 적어 두고, 읽지 못한 이유도 거기에 남깁니다.
-import { accessToken, forgetToken, serviceAccount } from "../_shared/google.ts";
+import { readDrive, serviceAccount } from "../_shared/google.ts";
 import { rpc } from "./common.ts";
 
 const FOLDER = "1YhU8LICXZA2sjI2C_dniD297dgKX7vcf"; // index.html의 내려받기 링크와 같은 폴더
-const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
 const VERSION_FILE = "assets/public/version.json";
 const CHECK_MS = 10 * 60000;
 const MAX_SIZE = 60 * 1024 * 1024;
@@ -14,17 +13,6 @@ const MAX_SIZE = 60 * 1024 * 1024;
 type File = { id: string; name: string; size?: string; md5Checksum?: string };
 // files: 이미 읽은 파일의 버전 { md5: 버전 }. 과학구리 앱이 아니면 빈 글자입니다.
 type Saved = { version: string; checkedAt: number; files: Record<string, string>; error?: string };
-
-async function drive(path: string, params: Record<string, string>): Promise<Response> {
-  const response = await fetch(`https://www.googleapis.com/drive/v3/${path}?${new URLSearchParams(params)}`, {
-    headers: { "Authorization": `Bearer ${await accessToken(SCOPE)}` },
-    signal: AbortSignal.timeout(30000),
-  });
-  if (response.ok) return response;
-  if (response.status === 401) forgetToken(SCOPE);
-  const result = await response.json().catch(() => ({}));
-  throw new Error(`드라이브 ${response.status}: ${result.error?.message || ""}`);
-}
 
 /** APK(zip)에서 글자 파일 하나를 꺼냅니다. 없으면 null입니다. */
 async function unzip(data: Uint8Array<ArrayBuffer>, name: string): Promise<string | null> {
@@ -49,7 +37,7 @@ async function unzip(data: Uint8Array<ArrayBuffer>, name: string): Promise<strin
 
 async function versionOf(file: File): Promise<string> {
   if (Number(file.size) > MAX_SIZE) return "";
-  const data = new Uint8Array(await (await drive(`files/${file.id}`, { alt: "media" })).arrayBuffer());
+  const data = new Uint8Array(await (await readDrive(`files/${file.id}`, { alt: "media" })).arrayBuffer());
   const text = await unzip(data, VERSION_FILE);
   const version = text && String(JSON.parse(text).version);
   return version && /^\d+(\.\d+){2}$/.test(version) ? version : "";
@@ -62,9 +50,9 @@ const isNewer = (a: string, b: string): boolean => {
 };
 
 async function check(saved: Saved): Promise<Saved> {
-  const { files } = await (await drive("files", {
+  const { files } = await (await readDrive("files", {
     q: `'${FOLDER}' in parents and trashed = false`, orderBy: "modifiedTime desc", pageSize: "20",
-    fields: "files(id,name,size,md5Checksum)", supportsAllDrives: "true", includeItemsFromAllDrives: "true",
+    fields: "files(id,name,size,md5Checksum)", includeItemsFromAllDrives: "true",
   })).json() as { files: File[] };
   const apps = files.filter((file) => /\.apk$/i.test(file.name) && file.md5Checksum).slice(0, 5);
   if (!apps.length) throw new Error(`폴더에서 APK를 찾지 못했습니다. 올려 두었다면 폴더를 ${serviceAccount().client_email}에게 '뷰어'로 공유하세요.`);

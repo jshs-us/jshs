@@ -186,7 +186,7 @@
 
   <!-- 오늘의 시간표 미리보기 -->
   <a href="timetable.html" class="bw-preview-card">
-    <div class="bw-preview-head"><span class="emo">🗓️</span> 오늘의 시간표</div>
+    <div class="bw-preview-head"><span class="emo">🗓️</span> <span id="tt-title">오늘의 시간표</span></div>
     <div class="bw-preview-body" id="tt-preview"><div class="bw-preview-empty">불러오는 중...</div></div>
     <div class="bw-preview-foot">전체 시간표 보기 →</div>
   </a>
@@ -209,6 +209,7 @@
 <script src="vendor/supabase.js"></script>
 <script src="api.js"></script>
 <script src="notify.js"></script>
+<script src="timetable.js"></script>
 <script>
 // ── 앱/사이트 여부에 따라 문구 자동 설정 ──────────────────────
 (function(){
@@ -315,59 +316,27 @@ if (window.GwakuriApi) window.GwakuriApi.rpc('board_list', { p_limit: 4 })
     document.getElementById('board-preview').innerHTML = '<div class="bw-preview-empty">불러오지 못했어요.</div>';
   });
 
-// ── 오늘의 시간표 미리보기 ──────────────────────────────────
-const TT_SHEET_ID = "1lIaO9t4V62HTBGGSMj9Ormm-GgEhgyqnXIV2ryCV5Yo";
-const TT_URL = `https://docs.google.com/spreadsheets/d/${TT_SHEET_ID}/gviz/tq?tqx=out:json`;
-
-fetch(TT_URL)
-  .then(r => r.text())
-  .then(raw => {
-    const json = JSON.parse(raw.replace(/^[^(]+\(/, '').replace(/\);?\s*$/, ''));
-    const rows = json.table.rows;
-    const box = document.getElementById('tt-preview');
-    if (!rows.length) { box.innerHTML = '<div class="bw-preview-empty">시간표가 없어요.</div>'; return; }
-
-    // timetable.html과 같은 방식: 첫 행이 헤더(요일명)인지 판단
-    const firstRow = rows[0].c?.map(c => c?.v ?? '') || [];
-    let headerRow, dataRows;
-    if (typeof firstRow[1] === 'string' && isNaN(firstRow[1])) {
-      headerRow = firstRow;
-      dataRows = rows.slice(1);
-    } else {
-      headerRow = ['교시', '월', '화', '수', '목', '금'];
-      dataRows = rows;
-    }
-
-    const dowNames = ['일', '월', '화', '수', '목', '금', '토'];
-    const todayDow = new Date().getDay();
-    const todayName = dowNames[todayDow];
-    const todayColIdx = headerRow.indexOf(todayName);
-
-    if (todayColIdx < 1) {
-      box.innerHTML = '<div class="bw-preview-empty">오늘은 시간표가 없어요.</div>';
-      return;
-    }
-
-    function esc(s){ const d=document.createElement('div');d.textContent=String(s??'');return d.innerHTML; }
-
-    const periods = dataRows.map(r => {
-      const cells = r.c || [];
-      const period = cells[0]?.v ?? '';
-      const subject = cells[todayColIdx]?.v ?? '';
-      return { period, subject };
-    }).filter(p => String(p.subject).trim());
-
-    if (!periods.length) { box.innerHTML = '<div class="bw-preview-empty">오늘은 시간표가 없어요.</div>'; return; }
-
-    box.innerHTML = periods.slice(0, 5).map(p => `
-      <div class="bw-preview-row">
-        <span>${esc(p.subject)}</span>
-        <span class="sub">${esc(p.period)}교시</span>
-      </div>`).join('');
-  })
-  .catch(() => {
-    document.getElementById('tt-preview').innerHTML = '<div class="bw-preview-empty">불러오지 못했어요.</div>';
-  });
+// ── 오늘의 시간표 미리보기 (우리 반) ─────────────────────────
+if (window.GwakuriTimetable) (function(){
+  const api = window.GwakuriTimetable, box = document.getElementById('tt-preview'), today = api.today();
+  const empty = text => { box.innerHTML = '<div class="bw-preview-empty"></div>'; box.firstChild.textContent = text; };
+  function show(table) {
+    document.getElementById('tt-title').textContent = (table.className ? api.className(table.className) + ' ' : '') + '오늘의 시간표';
+    if (!table.className) return empty('마이페이지에서 학번을 등록하면 우리 반 시간표가 나와요.');
+    if (table.error) return empty(table.error);
+    const index = (table.days || []).indexOf(today);
+    const periods = index < 0 ? [] : table.periods.filter(period => period.subjects[index]);
+    if (!periods.length) return empty('오늘은 시간표가 없어요.');
+    box.innerHTML = periods.slice(0, 5).map(() => '<div class="bw-preview-row"><span></span><span class="sub"></span></div>').join('');
+    Array.from(box.children).forEach((row, i) => {
+      row.firstChild.textContent = periods[i].subjects[index];
+      row.lastChild.textContent = periods[i].label;
+    });
+  }
+  const saved = api.saved();
+  if (saved) show(saved);
+  api.load().then(show).catch(() => { if (!saved) empty('불러오지 못했어요.'); });
+})();
 
 // ── 이번 달 학사일정 미리보기 ────────────────────────────────
 const CAL_SHEET_ID = "1WpQv3cKHgUuBdTWff_OOuhTtgkX2EhLH4eET9ZLOs8Q";

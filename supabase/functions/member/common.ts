@@ -32,7 +32,7 @@ export async function memberFields(cloudinary: Cloudinary, member: {
   return {
     username: member.username,
     student_id: member.studentId || "",
-    role: ["user", "manager", "admin", "teacher"].includes(member.role || "") ? member.role : "user",
+    role: ["user", "leader", "manager", "admin", "teacher"].includes(member.role || "") ? member.role : "user",
     muted: member.muted === true,
     founder: member.founder === true,
     image: /^https:\/\/res\.cloudinary\.com\/[^\s"<>]{1,950}$/.test(member.image || "") ? member.image : "",

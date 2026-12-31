@@ -27,6 +27,27 @@ alter table public.profiles add column if not exists upload_cloud text;
 alter table public.profiles add column if not exists upload_folder text;
 alter table public.profiles add column if not exists board_cloud text;
 alter table public.profiles add column if not exists founder boolean not null default false;
+-- 권한: user 일반, leader 반장(일반 + 우리 반 시간표 수정), manager 매니저, teacher 선생님, admin 관리자
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles add constraint profiles_role_check check (role in ('user', 'leader', 'manager', 'admin', 'teacher')) not valid;
+
+-- 반장이 학번을 바꿔 다른 반이 되면 일반으로 돌아갑니다. 그러지 않으면 학번만 바꿔서 다른 반 시간표를 고칠 수 있습니다.
+create or replace function public.leader_class_changed()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if old.role = 'leader' and new.role = 'leader'
+    and substring(coalesce(new.student_id, '') from 6 for 3) is distinct from substring(coalesce(old.student_id, '') from 6 for 3) then
+    new.role := 'user';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists leader_class_changed on public.profiles;
+create trigger leader_class_changed before update of student_id on public.profiles
+  for each row execute function public.leader_class_changed();
 
 -- 학번 중복은 아래 회원 함수에서 검사합니다. (옮겨 온 회원 중에 이미 겹치는 학번이 있을 수 있어 표에서는 막지 않습니다.)
 drop index if exists public.profiles_student_id_uidx;
@@ -1730,7 +1751,7 @@ begin
 end;
 $$;
 
--- 관리자의 회원 관리. p_action: role / studentId / muted / password(p_secret) / kick(확인만 하고, 삭제는 Edge Function이 합니다)
+-- 관리자의 회원 관리. 선생님은 학생을 반장으로 정하거나 해제하는 것만 할 수 있습니다. p_action: role / studentId / muted / password(p_secret) / kick(확인만 하고, 삭제는 Edge Function이 합니다)
 create or replace function public.member_manage(
   p_actor uuid, p_action text, p_target text, p_value text default null, p_secret text default null, p_now bigint default 0
 )
@@ -1740,10 +1761,12 @@ security definer
 set search_path = ''
 as $$
 declare
+  actor_role text;
   target public.profiles;
 begin
   perform pg_advisory_xact_lock(hashtextextended('member_write', 0));
-  if not exists (select 1 from public.profiles p where p.id = p_actor and p.managed and p.role = 'admin') then
+  select p.role into actor_role from public.profiles p where p.id = p_actor and p.managed;
+  if actor_role is distinct from 'admin' and not (actor_role is not distinct from 'teacher' and p_action = 'role') then
     raise exception '권한이 없어요.' using errcode = 'P0001';
   end if;
   select p.* into target from public.profiles p where lower(p.username) = lower(btrim(p_target)) and p.managed;
@@ -1753,11 +1776,16 @@ begin
     raise exception '최초 관리자는 이 기능으로 변경할 수 없어요.' using errcode = 'P0001';
   elsif target.id = p_actor then
     raise exception '현재 로그인한 계정에는 이 작업을 할 수 없어요.' using errcode = 'P0001';
+  elsif actor_role = 'teacher' and (target.role not in ('user', 'leader') or p_value is null or p_value not in ('user', 'leader')) then
+    raise exception '선생님은 학생을 반장으로 정하거나 해제하는 것만 할 수 있어요.' using errcode = 'P0001';
   end if;
 
   if p_action = 'role' then
-    if p_value not in ('user', 'manager', 'admin', 'teacher') then
+    if p_value is null or p_value not in ('user', 'leader', 'manager', 'admin', 'teacher') then
       raise exception '올바르지 않은 권한이에요.' using errcode = 'P0001';
+    end if;
+    if p_value = 'leader' and target.student_id is null then
+      raise exception '학번을 등록한 학생만 반장이 될 수 있어요.' using errcode = 'P0001';
     end if;
     update public.profiles p set role = p_value where p.id = target.id;
   elsif p_action = 'studentId' then
@@ -2900,6 +2928,7 @@ revoke all on function public.student_id_check(text, uuid, boolean) from public,
 revoke all on function public.member_signup(uuid, jsonb, text, text, uuid) from public, anon, authenticated;
 revoke all on function public.member_change_password(uuid, text, text, bigint) from public, anon, authenticated;
 revoke all on function public.member_update(uuid, text, text, uuid) from public, anon, authenticated;
+revoke all on function public.leader_class_changed() from public, anon, authenticated;
 revoke all on function public.member_manage(uuid, text, text, text, text, bigint) from public, anon, authenticated;
 revoke all on function public.egg_play(uuid, text, integer, text, integer) from public, anon, authenticated;
 revoke all on function public.egg_buy(uuid, text, text, integer, text) from public, anon, authenticated;
@@ -2937,8 +2966,8 @@ grant execute on function public.member_noticed(jsonb) to service_role;
 -- API가 새 함수를 바로 인식하게 합니다.
 notify pgrst, 'reload schema';
 
--- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.5.0으로 나와야 합니다.
+-- 실행하면 앞의 두 칸이 '준비됨', 마지막 칸이 2.7.0으로 나와야 합니다.
 select
   case when to_regnamespace('net') is not null then '준비됨' else '실패: Database > Extensions에서 pg_net을 켜고 다시 실행하세요' end as "DM 알림",
   case when to_regnamespace('cron') is not null then '준비됨' else '실패: Database > Extensions에서 pg_cron을 켜고 다시 실행하세요' end as "아침 7시 급식 알림",
-  '2.5.0' as "버전";
+  '2.7.0' as "버전";

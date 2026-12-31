@@ -16,15 +16,27 @@
 <style>html{visibility:hidden}</style>
 <title>시간표 — 과학구리</title>
 <style>
-.tt-wrap{overflow-x:auto;}
+.tt-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;}
+.tt-bar[hidden]{display:none;}
+.tt-bar select,.tt-bar button{min-height:42px;border:1px solid var(--line);border-radius:10px;padding:0 14px;background:var(--card);color:var(--ink);font:700 14px var(--ff);}
+.tt-bar button{cursor:pointer;}
+.tt-bar button.hot{background:var(--navy);border-color:var(--navy);color:#fff;}
+.tt-bar button:disabled{opacity:.6;}
+.tt-bar [hidden]{display:none;}
+.tt-bar .tt-gap{flex:1;}
+.tt-msg{margin:0 0 12px;font-size:13.5px;line-height:1.6;color:var(--muted);word-break:keep-all;}
+.tt-msg:empty{display:none;}
+#tt-sub{word-break:keep-all;}
+.tt-msg.err{color:#b3432b;font-weight:700;}
+.tt-msg.ok{color:#1c7a4a;font-weight:700;}
+.tt-msg a{color:var(--navy);font-weight:700;}
 table.tt-table{
-  width:100%;border-collapse:collapse;
+  width:100%;border-collapse:collapse;table-layout:fixed;
   background:var(--card);
   border:1px solid var(--line);
   border-radius:var(--r);
   overflow:hidden;
   font-size:14px;
-  min-width:460px;
 }
 .tt-table th{
   background:var(--navy2);color:#fff;
@@ -32,18 +44,21 @@ table.tt-table{
   padding:12px 10px;text-align:center;
 }
 .tt-table td{
-  padding:14px 10px;
+  height:52px;padding:8px 6px;
   border-bottom:1px solid var(--line);
   border-right:1px solid var(--line);
   text-align:center;
   vertical-align:middle;
   font-weight:600;
+  overflow-wrap:anywhere;
 }
+.tt-table th:first-child{width:112px;}
 .tt-table td:first-child{
   background:var(--paper);
   color:var(--muted);font-weight:700;font-size:13px;
-  width:48px;
 }
+.tt-table td:first-child small{display:block;margin-top:2px;font-size:11.5px;font-weight:600;}
+.tt-table td:first-child small span{display:inline-block;}
 .tt-table tr:last-child td{border-bottom:none;}
 .tt-table th:last-child,.tt-table td:last-child{border-right:none;}
 .tt-today{
@@ -53,15 +68,23 @@ table.tt-table{
 .tt-table th.today-col{
   background:var(--navy);
 }
-.tt-cell-inner{font-size:14px;}
+.tt-table.edit td:not(:first-child){padding:3px;}
+.tt-table textarea{
+  display:block;width:100%;height:52px;box-sizing:border-box;resize:none;
+  border:1.5px solid var(--line);border-radius:7px;padding:7px 3px;
+  background:#fff;color:var(--ink);font:600 13px/1.4 var(--ff);text-align:center;
+}
+.tt-table textarea:focus{outline:none;border-color:var(--navy);}
+.tt-table textarea.changed{border-color:#e0a800;background:#fffbe0;}
 .tt-loading{text-align:center;padding:60px 0;color:var(--muted);}
-.tt-empty{text-align:center;padding:60px 0;color:var(--muted);font-size:15px;}
+.tt-empty{text-align:center;padding:60px 0;color:var(--muted);font-size:15px;line-height:1.7;word-break:keep-all;}
 @media(max-width:600px){
-  table.tt-table{min-width:0;table-layout:fixed;font-size:12px;}
   .tt-table th{padding:9px 3px;font-size:12px;}
-  .tt-table td{padding:10px 3px;overflow-wrap:anywhere;}
-  .tt-table td:first-child{width:38px;font-size:12px;}
-  .tt-cell-inner{font-size:12px;overflow-wrap:anywhere;}
+  .tt-table th:first-child{width:56px;}
+  .tt-table td{padding:8px 3px;font-size:12.5px;}
+  .tt-table td:first-child{font-size:12px;}
+  .tt-table td:first-child small{font-size:10.5px;}
+  .tt-table textarea{height:58px;font-size:12.5px;}
 }
 </style>
 </head>
@@ -74,17 +97,17 @@ table.tt-table{
 <body>
 <div class="bw-page">
   <h1 class="bw-page-title">📅 시간표</h1>
-  <p class="bw-page-sub" id="tt-sub">스프레드시트에서 실시간으로 불러옵니다.</p>
+  <p class="bw-page-sub" id="tt-sub">우리 반 시간표를 불러오고 있어요.</p>
 
-  <div class="tt-wrap">
-    <div id="tt-wrap"><div class="tt-loading">시간표를 불러오는 중...</div></div>
+  <div class="tt-bar" id="tt-bar" hidden>
+    <select id="tt-class" aria-label="반 고르기" hidden></select>
+    <span class="tt-gap"></span>
+    <button type="button" id="tt-cancel" hidden>취소</button>
+    <button type="button" id="tt-edit" hidden>✏️ 시간표 수정</button>
   </div>
-
-  <p style="margin-top:20px;font-size:13px;color:var(--muted);">
-    ※ 시간표 수정은
-    <a href="https://docs.google.com/spreadsheets/d/1lIaO9t4V62HTBGGSMj9Ormm-GgEhgyqnXIV2ryCV5Yo/edit" target="_blank"
-       style="color:var(--navy);font-weight:700;">스프레드시트</a>에서 직접 해주세요.
-  </p>
+  <p class="tt-msg" id="tt-msg" role="status"></p>
+  <div id="tt-wrap"><div class="tt-loading">시간표를 불러오는 중...</div></div>
+  <p class="tt-msg" id="tt-sheet" style="margin-top:14px" hidden><a href="#" target="_blank" rel="noopener">스프레드시트</a>에서 직접 고쳐도 1분 안에 반영돼요.</p>
 </div>
 
 <script src="config.js"></script>
@@ -94,66 +117,99 @@ table.tt-table{
 <script defer src="vendor/supabase.js"></script>
 <script defer src="api.js"></script>
 <script defer src="notify.js"></script>
+<script src="timetable.js"></script>
 <script>
-const SHEET_ID = "1lIaO9t4V62HTBGGSMj9Ormm-GgEhgyqnXIV2ryCV5Yo";
-const SHEET_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:json`;
+(function(){
+  const api = window.GwakuriTimetable;
+  if (!api) return; // 로그인 화면은 common.js가 보여 줍니다.
+  const $ = id => document.getElementById(id);
+  const esc = value => { const d = document.createElement('div'); d.textContent = String(value ?? ''); return d.innerHTML; };
+  const choose = $('tt-class'), edit = $('tt-edit'), cancel = $('tt-cancel');
+  const today = api.today();
+  let table = null, editing = false, request = 0;
 
-function esc(s){ const d=document.createElement('div');d.textContent=String(s??'');return d.innerHTML; }
+  choose.innerHTML = '<option value="" hidden>반 고르기</option>' + [1, 2, 3].flatMap(grade => [1, 2, 3, 4].map(number => `<option value="${grade}-${number}">${grade}학년 ${number}반</option>`)).join('');
 
-// 오늘 요일 (0=일,1=월,...,6=토) → 컬럼 인덱스 (월=1,화=2,...금=5)
-const todayDow = new Date().getDay();
+  function say(html, kind){ $('tt-msg').innerHTML = html; $('tt-msg').className = 'tt-msg ' + (kind || ''); }
 
-fetch(SHEET_URL)
-  .then(r=>r.text())
-  .then(raw=>{
-    const json = JSON.parse(raw.replace(/^[^(]+\(/,'').replace(/\);?\s*$/,''));
-    const table = json.table;
-    const colLabels = table.cols.map(c=>c.label||'');
-    const rows = table.rows;
+  function paint(){
+    const { className, days = [], periods = [], canChoose, canEdit, needId, error } = table;
+    $('tt-sub').textContent = className
+      ? `${api.className(className)} 시간표예요.` + (days.includes(today) ? ` 노란색이 오늘(${today}요일)이에요.` : '') : '반을 골라 주세요.';
+    $('tt-bar').hidden = !canChoose && !canEdit;
+    choose.hidden = !canChoose;
+    $('tt-sheet').hidden = !table.sheetUrl; // 관리자에게만 옵니다.
+    if (table.sheetUrl) $('tt-sheet').firstElementChild.href = table.sheetUrl;
+    choose.disabled = editing;
+    choose.value = className;
+    edit.hidden = !canEdit || !periods.length;
+    edit.classList.toggle('hot', editing);
+    edit.textContent = editing ? '저장' : '✏️ 시간표 수정';
+    cancel.hidden = !editing;
+    const head = `<tr><th></th>${days.map(day => `<th class="${day === today ? 'today-col' : ''}">${day}</th>`).join('')}</tr>`;
+    const row = period => `<tr><td>${esc(period.label)}${period.time ? `<small>${esc(period.time).split('~').map((part, i) => `<span>${i ? '~' : ''}${part}</span>`).join('')}</small>` : ''}</td>` +
+      period.subjects.map((subject, i) => `<td class="${days[i] === today ? 'tt-today' : ''}">${editing
+        ? `<textarea maxlength="40" data-row="${period.row}" data-day="${days[i]}" aria-label="${days[i]}요일 ${esc(period.label)}">${esc(subject)}</textarea>` : esc(subject)}</td>`).join('') + '</tr>';
+    $('tt-wrap').innerHTML = periods.length ? `<table class="tt-table${editing ? ' edit' : ''}"><thead>${head}</thead><tbody>${periods.map(row).join('')}</tbody></table>`
+      : `<div class="tt-empty">${error ? esc(error) : className ? '아직 시간표가 없어요.' : ''}</div>`;
+    if (needId && !editing) say('<a href="mypage.html">마이페이지</a>에서 학번을 등록하면 우리 반 시간표가 바로 나와요.');
+  }
 
-    if(!rows.length){
-      document.getElementById('tt-wrap').innerHTML='<div class="tt-empty">시간표가 없어요.</div>';
+  async function load(className){
+    const mineRequest = ++request;
+    try{
+      const result = await api.load(className);
+      if (mineRequest !== request || editing) return;
+      say('');
+      table = result;
+      paint();
+    }catch(error){
+      if (mineRequest !== request || editing) return;
+      if (table && !className) return; // 적어 둔 시간표를 보고 있습니다.
+      $('tt-wrap').innerHTML = `<div class="tt-empty">${esc(error.name === 'AbortError' || error instanceof TypeError ? '인터넷 연결을 확인하고 다시 열어 주세요.' : error.message)}</div>`;
+    }
+  }
+
+  const changed = () => Array.from(document.querySelectorAll('#tt-wrap textarea')).filter(cell => cell.value.trim() !== cell.defaultValue.trim());
+
+  $('tt-wrap').addEventListener('input', event => event.target.classList.toggle('changed', changed().includes(event.target)));
+  choose.addEventListener('change', () => { $('tt-wrap').innerHTML = '<div class="tt-loading">시간표를 불러오는 중...</div>'; load(choose.value); });
+  cancel.addEventListener('click', () => {
+    if (changed().length && !confirm('고친 내용을 저장하지 않고 나갈까요?')) return;
+    editing = false;
+    say('');
+    paint();
+  });
+  edit.addEventListener('click', async () => {
+    if (!editing) {
+      editing = true;
+      paint();
+      say('칸을 눌러 고친 뒤 저장을 누르세요. 우리 반 모두에게 바로 보여요.');
       return;
     }
-
-    // 첫 번째 행이 헤더인지 판단
-    // 스프레드시트 구조: A열=교시, B~F열=월~금 (또는 헤더행 포함)
-    const firstRow = rows[0].c?.map(c=>c?.v??'') || [];
-    let headerRow, dataRows;
-    if(typeof firstRow[1]==='string' && isNaN(firstRow[1])){
-      headerRow = firstRow;
-      dataRows = rows.slice(1);
-    } else {
-      headerRow = ['교시','월','화','수','목','금'];
-      dataRows = rows;
+    const changes = changed().map(cell => ({ row: Number(cell.dataset.row), day: cell.dataset.day, value: cell.value }));
+    if (!changes.length) { editing = false; say(''); paint(); return; }
+    edit.disabled = cancel.disabled = true;
+    if (window.GwakuriLoader) window.GwakuriLoader.button(edit, true);
+    say('저장하고 있어요.');
+    try{
+      const result = await api.save(table.className, changes);
+      table = Object.assign({}, table, { days: result.days, periods: result.periods });
+      api.keep(table);
+      editing = false;
+      say(`${changes.length}칸을 고쳤어요.`, 'ok');
+    }catch(error){
+      say(esc(error.name === 'AbortError' || error instanceof TypeError ? '연결이 안 돼서 저장하지 못했어요. 다시 눌러 주세요.' : error.message), 'err');
     }
-
-    // 오늘 컬럼: 월=1,화=2,...금=5 → headerRow 인덱스
-    const dowNames = ['일','월','화','수','목','금','토'];
-    const todayName = dowNames[todayDow];
-    const todayColIdx = headerRow.indexOf(todayName);
-
-    document.getElementById('tt-sub').textContent =
-      `오늘은 ${todayName}요일입니다. 노란색 열이 오늘 시간표예요.`;
-
-    const thead = `<thead><tr>${headerRow.map((h,i)=>`
-      <th class="${i===todayColIdx?'today-col':''}">${esc(h)}</th>
-    `).join('')}</tr></thead>`;
-
-    const tbody = `<tbody>${dataRows.map(r=>{
-      const cells = r.c||[];
-      return `<tr>${cells.map((c,i)=>{
-        const v = c?.v ?? '';
-        return `<td class="${i===todayColIdx&&i>0?'tt-today':''}"><span class="tt-cell-inner">${esc(v)}</span></td>`;
-      }).join('')}</tr>`;
-    }).join('')}</tbody>`;
-
-    document.getElementById('tt-wrap').innerHTML = `
-      <table class="tt-table">${thead}${tbody}</table>`;
-  })
-  .catch(()=>{
-    document.getElementById('tt-wrap').innerHTML='<div class="tt-empty">스프레드시트를 불러오지 못했어요.<br>공유 설정을 확인해주세요.</div>';
+    edit.disabled = cancel.disabled = false;
+    if (window.GwakuriLoader) window.GwakuriLoader.button(edit, false);
+    if (!editing) paint();
   });
+
+  table = api.saved();
+  if (table) paint();
+  load();
+})();
 </script>
 </body>
 </html>

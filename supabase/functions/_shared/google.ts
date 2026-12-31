@@ -1,4 +1,4 @@
-// Google API에 쓰는 접근 토큰 (알림 보내기, 드라이브 읽기)
+// Google API 부르기 (알림, 드라이브, 스프레드시트)
 //
 // FIREBASE_SERVICE_ACCOUNT 비밀값에는 Firebase 콘솔 > 프로젝트 설정 > 서비스 계정에서 받은
 // 비공개 키 파일(JSON)의 내용 전체를 넣습니다.
@@ -58,3 +58,29 @@ export async function accessToken(scope: string): Promise<string> {
 export function forgetToken(scope: string): void {
   cached.delete(scope);
 }
+
+export class GoogleError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+/** Google API를 부릅니다. body가 있으면 JSON으로 보냅니다. 실패하면 구글이 알려 준 이유로 오류를 냅니다. */
+export async function callGoogle(scope: string, url: string, params: Record<string, string> = {}, body?: unknown): Promise<Response> {
+  const response = await fetch(`${url}?${new URLSearchParams(params)}`, {
+    method: body ? "POST" : "GET",
+    headers: { "Authorization": `Bearer ${await accessToken(scope)}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(30000),
+  });
+  if (response.ok) return response;
+  if (response.status === 401) forgetToken(scope);
+  const result = await response.json().catch(() => ({}));
+  throw new GoogleError(response.status, result.error?.message || `HTTP ${response.status}`);
+}
+
+/** 드라이브 읽기. 폴더 목록과 파일 내용에 씁니다. */
+export const readDrive = (path: string, params: Record<string, string>): Promise<Response> =>
+  callGoogle("https://www.googleapis.com/auth/drive.readonly", `https://www.googleapis.com/drive/v3/${path}`, {
+    supportsAllDrives: "true", ...params,
+  });

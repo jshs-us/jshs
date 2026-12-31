@@ -1,4 +1,4 @@
-// 과학구리 회원 (로그인, 가입, 이메일 인증, 내 정보, 회원 관리, 파일 업로드 서명, 앱 버전, 이스터에그)
+// 과학구리 회원 (로그인, 가입, 이메일 인증, 내 정보, 회원 관리, 파일 업로드 서명, 반별 시간표, 앱 버전, 이스터에그)
 //
 // 웹·앱이 {action, authToken, ...}을 보내면 {success, ...}로 답합니다. 업데이트하지 않은 예전 앱의 요청은
 // Apps Script가 그대로 넘겨줍니다. 권한과 중복 검사는 DB 함수(supabase/schema.sql의 7번)가 합니다.
@@ -10,6 +10,7 @@ import { admin, clientAddress, corsHeaders, isAllowedOrigin, login, secret, sess
 import { callScript } from "../_shared/script.ts";
 import { bridge } from "./bridge.ts";
 import { latestApp } from "./release.ts";
+import { openTimetable, saveTimetable, sheetUrl } from "./timetable.ts";
 import { type Cloudinary, createAccount, memberFields, removeAccount, rpc, uploadFolder, UserError } from "./common.ts";
 
 type Input = Record<string, unknown>;
@@ -126,6 +127,13 @@ async function requireMoved(): Promise<void> {
   moved ||= await rpc("members_moved", {}) === true;
   if (!moved) throw new UserError("회원 정보를 새 서버로 옮기고 있어요. 잠시 후 다시 시도해주세요.");
 }
+
+/** 학번(2026-1-3-05)에서 반(1-3)을 꺼냅니다. */
+const classOf = (studentId: string): string => /^\d{4}-([1-3]-[1-4])-\d{2}$/.exec(studentId)?.[1] || "";
+
+/** 시간표는 관리자가 모든 반을, 반장이 자기 반을 고칠 수 있습니다. */
+const canEditTimetable = (me: Member, className: string): boolean =>
+  me.role === "admin" || (me.role === "leader" && className !== "" && className === classOf(me.studentId));
 
 async function manage(me: Member, action: string, input: Input, value: string | null = null, extra: Input = {}): Promise<string> {
   return await rpc("member_manage", {
@@ -335,6 +343,32 @@ const actions: Record<string, Action> = {
     },
   },
   kickUser: { run: async (input, me) => (await removeAccount(await manage(me, "kick", input)), {}) },
+
+  /** 반별 시간표. className이 없으면 내 학번의 반입니다. */
+  timetable: {
+    async run(input, me) {
+      const mine = classOf(me.studentId), canChoose = !mine || me.role === "admin" || me.role === "teacher";
+      const className = canChoose && text(input.className) || mine;
+      if (className && !/^[1-3]-[1-4]$/.test(className)) throw new UserError("없는 반이에요.");
+      const info = { mine, className, canChoose, canEdit: canEditTimetable(me, className), needId: !mine && me.role !== "admin" && me.role !== "teacher" };
+      if (!className) return info;
+      try {
+        const table = await openTimetable(className, me.role === "admin");
+        return { ...info, ...table, ...(me.role === "admin" ? { sheetUrl: await sheetUrl(className) } : {}) };
+      } catch (error) {
+        if (!(error instanceof UserError)) throw error;
+        return { ...info, error: error.message }; // 반을 고르는 칸은 그대로 보여 줘야 합니다.
+      }
+    },
+  },
+  saveTimetable: {
+    limit: [30, 600],
+    async run(input, me) {
+      const className = text(input.className);
+      if (!canEditTimetable(me, className)) throw new UserError("시간표는 우리 반 반장과 관리자만 고칠 수 있어요.");
+      return { ...await saveTimetable(className, input.changes, me.role === "admin") };
+    },
+  },
 
   /** 드라이브에 올린 앱의 버전 */
   appVersion: { run: async () => ({ version: await latestApp() }) },

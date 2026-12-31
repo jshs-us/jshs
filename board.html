@@ -193,7 +193,7 @@ async function guard(button,task){
 }
 
 function renderUserbar(){
-  const label={admin:" · 관리자",manager:" · 매니저",teacher:" · 선생님"}[S.role]||"";
+  const label={admin:" · 관리자",manager:" · 매니저",teacher:" · 선생님",leader:" · 반장"}[S.role]||"";
   userbar.innerHTML=`<div class="gb-who"><span><b>${escH(S.user)}</b>님${label}</span><a class="btn-userbar" href="mypage.html">마이페이지</a></div>`;
 }
 
