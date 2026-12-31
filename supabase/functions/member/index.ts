@@ -37,7 +37,34 @@ const EGGS: Record<string, { name: string; max: number; goals: [number, number, 
   school: { name: "맨 앞자리 눈치게임", max: 20000, goals: [300, 650, 1000] },
 };
 const EGG_GOALS = Object.fromEntries(Object.entries(EGGS).map(([id, { goals }]) => [id, goals]));
+/** 이스터에그 아이템의 값(그 게임에서 모은 별). 이름은 "게임-아이템"이고, 설명과 효과는 앱의 eggs 폴더에 있습니다. */
+const ITEMS: Record<string, number> = {
+  "home-spare": 3, "home-net": 2, "home-slow": 2,
+  "homework-drink": 2, "homework-trust": 2, "homework-clue": 3,
+  "timetable-hammer": 1, "timetable-mallet": 3, "timetable-swap": 2,
+  "calendar-eraser": 2, "calendar-clock": 1, "calendar-retry": 3,
+  "meal-bubble": 3, "meal-magnet": 2, "meal-slow": 2,
+  "board-lens": 2, "board-time": 3, "board-guard": 1,
+  "activities-undo": 1, "activities-remove": 2, "activities-boost": 3,
+  "school-mirror": 2, "school-model": 3, "school-double": 2,
+};
+/** 칭호. 이름표에 조건이 들어 있습니다: 상점에서 산 수(shop), 레벨(level), 별 3개를 받은 게임(star). 보여 줄 이름은 앱의 egg-hub.js에 있습니다. */
+const TITLES = new Set([
+  "shop-10", "shop-30", "shop-50", "shop-100",
+  "level-3", "level-6", "level-10", "level-16", "level-25",
+  ...Object.keys(EGGS).map((id) => `star-${id}`),
+]);
 const starsOf = (id: string, score: number) => EGGS[id].goals.filter((goal) => score >= goal).length;
+
+/** 칭호 조건을 채웠는지. 레벨 n은 모두 50 × n × (n - 1) EXP부터이고, EXP는 egg_ranking과 같은 계산입니다. */
+function earned(title: string, scores: Record<string, number>): boolean {
+  if (!TITLES.has(title)) return false;
+  const [kind, value] = title.split("-");
+  if (kind === "shop") return scores.bought >= Number(value);
+  if (kind === "star") return starsOf(value, scores[value] || 0) === 3;
+  const exp = Object.entries(EGGS).reduce((sum, [id, { goals }]) => sum + Math.floor((scores[`${id}.total`] || 0) * 100 / goals[2]), 0);
+  return exp >= 50 * Number(value) * (Number(value) - 1);
+}
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
@@ -318,30 +345,66 @@ const actions: Record<string, Action> = {
       if (!Object.hasOwn(EGGS, id) || !Number.isFinite(score) || score < 0) {
         throw new UserError("점수 정보가 올바르지 않아요.");
       }
-      const result = await rpc("egg_play", { p_user: me.id, p_egg: id, p_score: Math.min(Math.floor(score), EGGS[id].max),
-        p_key: text(input.key).slice(0, 40) || null });
+      const saved = Math.min(Math.floor(score), EGGS[id].max);
+      const result = await rpc("egg_play", { p_user: me.id, p_egg: id, p_score: saved,
+        p_key: text(input.key).slice(0, 40) || null, p_stars: starsOf(id, saved) });
       return { ...result, score: result.best, stars: starsOf(id, result.best) };
     },
   },
   eggMyProgress: {
     async run(_input, me) {
-      const scores = await rpc("egg_progress", { p_user: me.id }) as Record<string, number>;
+      const scores = await rpc("egg_progress", { p_user: me.id });
       return {
+        bought: scores.bought, titles: scores.titles,
         eggs: Object.entries(EGGS).map(([id, { name, goals }]) => ({
           id, name, goals, found: id in scores, score: scores[id] || 0,
-          total: scores[`${id}.total`] || 0, stars: starsOf(id, scores[id] || 0),
+          total: scores[`${id}.total`] || 0, stars: starsOf(id, scores[id] || 0), wallet: scores[`${id}.stars`] || 0,
+          items: Object.entries(ITEMS).filter(([item]) => item.startsWith(`${id}-`))
+            .map(([item, cost]) => ({ id: item, cost, count: scores[`${item}.item`] || 0 })),
         })),
       };
     },
   },
-  /** eggId가 있으면 그 게임의 최고 점수 순위(total이 true면 총점 순위), 없으면 별 순위. week가 true면 이번 주 기록만 봅니다. */
+  /** 그 게임에서 모은 별로 아이템을 하나 삽니다. key가 같은 요청은 한 번만 처리합니다. */
+  eggBuyItem: {
+    limit: [60, 600],
+    async run(input, me) {
+      const id = text(input.itemId), key = text(input.key).slice(0, 40);
+      if (!Object.hasOwn(ITEMS, id) || !key) throw new UserError("없는 아이템이에요.");
+      const result = await rpc("egg_buy", { p_user: me.id, p_egg: id.split("-")[0], p_item: id, p_cost: ITEMS[id], p_key: key });
+      if (!result.ok) throw new UserError(result.count >= 99 ? "한 아이템은 99개까지 가질 수 있어요." : "별이 모자라요.");
+      return { wallet: result.wallet, count: result.count, bought: result.bought };
+    },
+  },
+  eggUseItem: {
+    limit: [200, 600],
+    async run(input, me) {
+      const id = text(input.itemId), key = text(input.key).slice(0, 40);
+      if (!Object.hasOwn(ITEMS, id) || !key) throw new UserError("없는 아이템이에요.");
+      await rpc("egg_use", { p_user: me.id, p_item: id, p_key: key });
+      return {};
+    },
+  },
+  /** 이름 앞에 붙일 칭호를 고릅니다. 조건을 채운 칭호만 3개까지 됩니다. */
+  eggSetTitles: {
+    limit: [60, 600],
+    async run(input, me) {
+      const titles = Array.isArray(input.titles) ? [...new Set(input.titles.map(text))] : [];
+      if (titles.length > 3) throw new UserError("칭호는 3개까지 고를 수 있어요.");
+      const scores = await rpc("egg_progress", { p_user: me.id });
+      if (!titles.every((title) => earned(title, scores))) throw new UserError("아직 받지 못한 칭호예요.");
+      await rpc("egg_set_titles", { p_user: me.id, p_titles: titles });
+      return { titles };
+    },
+  },
+  /** eggId가 있으면 그 게임의 최고 점수 순위(total이 true면 총점 순위), 없고 exp가 true면 경험치 순위. week가 true면 이번 주 기록만 봅니다. */
   eggLeaderboard: {
     async run(input, me) {
       const id = text(input.eggId);
       if (id && !Object.hasOwn(EGGS, id)) throw new UserError("없는 이스터에그예요.");
       return await rpc("egg_ranking", {
         p_user: me.id, p_egg: id || null, p_week: input.week === true, p_goals: EGG_GOALS,
-        p_total: input.total === true,
+        p_total: input.total === true, p_exp: input.exp === true,
         p_limit: Math.max(1, Math.min(20, Math.floor(Number(input.limit)) || 5)),
       });
     },
